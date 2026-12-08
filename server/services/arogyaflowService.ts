@@ -20,17 +20,17 @@ import type {
   TransferStatus,
   UserRole,
   WeatherObservation,
-} from '../../shared/types';
+} from '../../shared/types.ts';
 import {
   DEFAULT_POLICY_SETTINGS,
   getDb,
   getPersistenceModeLabel,
   parseJsonSafe,
-} from '../db/database';
-import { seedSuryanagarDistrict } from '../db/seed';
-import { computeDistrictForecasts } from '../engines/forecasting';
-import { extractInventoryWithAI } from '../engines/ingestion';
-import { runRedistributionOptimization } from '../engines/redistribution';
+} from '../db/database.ts';
+import { seedSuryanagarDistrict } from '../db/seed.ts';
+import { computeDistrictForecasts } from '../engines/forecasting.ts';
+import { extractInventoryWithAI } from '../engines/ingestion.ts';
+import { runRedistributionOptimization } from '../engines/redistribution.ts';
 
 const BASELINE_SCENARIO: SimulationParams = {
   weather: 'NORMAL',

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { PolicySettings } from '../../shared/types';
+import type { PolicySettings } from '../../shared/types.ts';
 
 export const DEFAULT_POLICY_SETTINGS: PolicySettings = {
   weight7d: 0.6,

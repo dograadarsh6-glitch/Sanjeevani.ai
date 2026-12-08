@@ -4,7 +4,7 @@ import type {
   Facility,
   Medicine,
   TransactionType,
-} from '../../shared/types';
+} from '../../shared/types.ts';
 
 export interface ExtractionResult {
   parser_engine: 'GEMINI_AI' | 'DETERMINISTIC_FALLBACK' | 'MANUAL_ENTRY';

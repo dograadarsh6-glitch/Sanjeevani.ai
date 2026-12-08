@@ -10,7 +10,7 @@ import type {
   SimulationParams,
   TransferStatus,
   UserRole,
-} from './shared/types';
+} from './shared/types.ts';
 import {
   approveOrRejectSubmission,
   createTransferOrderFromRecommendation,
@@ -35,7 +35,7 @@ import {
   transitionPurchaseOrder,
   transitionTransferOrder,
   updatePolicySettings,
-} from './server/services/arogyaflowService';
+} from './server/services/arogyaflowService.ts';
 
 const ALLOWED_ROLES: UserRole[] = [
   'PHC_OPERATOR',
@@ -81,7 +81,7 @@ async function startServer() {
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'ArogyaFlow', timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: 'Sanjeevani.ai', timestamp: new Date().toISOString() });
   });
 
   // 1. Dashboard Summary (Command Center)
@@ -398,11 +398,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ArogyaFlow server listening on http://localhost:${PORT}`);
+    console.log(`Sanjeevani.ai server listening on http://localhost:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start ArogyaFlow server:', err);
+  console.error('Failed to start Sanjeevani.ai server:', err);
   process.exit(1);
 });

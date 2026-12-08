@@ -9,7 +9,7 @@ import type {
   SimulationParams,
   VedTier,
   WeatherObservation,
-} from '../../shared/types';
+} from '../../shared/types.ts';
 
 export interface BatchStockBreakdown {
   available: number;

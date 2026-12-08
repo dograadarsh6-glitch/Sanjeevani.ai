@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { clearAllTables, DEFAULT_POLICY_SETTINGS } from './database';
+import { clearAllTables, DEFAULT_POLICY_SETTINGS } from './database.ts';
 
 function addDays(base: Date, days: number): string {
   const d = new Date(base.getTime() + days * 86400000);

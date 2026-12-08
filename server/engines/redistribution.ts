@@ -11,8 +11,8 @@ import type {
   SimulationParams,
   TransferRecommendation,
   VedTier,
-} from '../../shared/types';
-import { calculateBatchBreakdown, calculateDaysOfStock, daysBetween } from './forecasting';
+} from '../../shared/types.ts';
+import { calculateBatchBreakdown, calculateDaysOfStock, daysBetween } from './forecasting.ts';
 
 const VED_WEIGHT: Record<VedTier, number> = {
   VITAL: 3,
