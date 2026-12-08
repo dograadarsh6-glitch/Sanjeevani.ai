@@ -1,0 +1,6 @@
+{
+  "name": "ArogyaFlow",
+  "description": "AI-Powered Predictive Healthcare Inventory & Lateral Redistribution Network for Last-Mile Public Health Facilities. Predict. Balance. Prevent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
