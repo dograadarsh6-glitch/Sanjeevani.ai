@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import L from 'leaflet';
 import type {
   FacilitySummary,
@@ -74,7 +74,7 @@ function computeCurvedArc(
   return pts;
 }
 
-export function DistrictMap({
+export const DistrictMap = memo(function DistrictMap({
   facilities,
   recommendations,
   rejectedCandidates,
@@ -295,29 +295,39 @@ export function DistrictMap({
     }
   }, [facilities, recommendations, rejectedCandidates, selectedFacilityId, highlightedRecId]);
 
-  // Derive floating dark status badges for top active Surplus & At-Risk nodes
-  const focusRec =
-    (highlightedRecId ? recommendations.find((r) => r.id === highlightedRecId) : null) ||
-    recommendations[0] ||
-    null;
-
-  const surplusFacility =
-    (focusRec && facilities.find((f) => f.id === focusRec.source_facility_id)) ||
-    facilities.find((f) => f.overall_risk === 'GREEN') ||
-    null;
-
-  const atRiskFacility =
-    (focusRec && facilities.find((f) => f.id === focusRec.destination_facility_id)) ||
-    facilities.find((f) => f.overall_risk === 'RED') ||
-    null;
+  // Derive floating dark status badges and accessible summary
+  const { focusRec, surplusFacility, atRiskFacility, mapSummaryLabel } = useMemo(() => {
+    const rec =
+      (highlightedRecId ? recommendations.find((r) => r.id === highlightedRecId) : null) ||
+      recommendations[0] ||
+      null;
+    const surplus =
+      (rec && facilities.find((f) => f.id === rec.source_facility_id)) ||
+      facilities.find((f) => f.overall_risk === 'GREEN') ||
+      null;
+    const atRisk =
+      (rec && facilities.find((f) => f.id === rec.destination_facility_id)) ||
+      facilities.find((f) => f.overall_risk === 'RED') ||
+      null;
+    const redCount = facilities.filter((f) => f.overall_risk === 'RED').length;
+    const amberCount = facilities.filter((f) => f.overall_risk === 'AMBER').length;
+    const greenCount = facilities.filter((f) => f.overall_risk === 'GREEN').length;
+    return {
+      focusRec: rec,
+      surplusFacility: surplus,
+      atRiskFacility: atRisk,
+      mapSummaryLabel: `Suryanagar District geospatial map displaying ${facilities.length} healthcare facilities (${redCount} critical, ${amberCount} warning, ${greenCount} safe) and ${recommendations.length} lateral transfer corridors`,
+    };
+  }, [facilities, recommendations, highlightedRecId]);
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-xl overflow-hidden border border-slate-700/60 bg-[#090F20]">
       <div
         ref={containerRef}
         data-testid="district-leaflet-map"
+        role="region"
         className="w-full h-full min-h-[380px]"
-        aria-label="Suryanagar District Healthcare Facilities Geospatial Map"
+        aria-label={mapSummaryLabel}
       />
 
       {/* Floating Dark Node Callout Badges (Top-Right inside map) */}
@@ -327,6 +337,7 @@ export function DistrictMap({
             <button
               type="button"
               onClick={() => onSelectFacility(surplusFacility.id)}
+              aria-label={`Inspect surplus facility ${surplusFacility.facility_name}`}
               className="pointer-events-auto inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0B132B]/90 backdrop-blur-md border border-emerald-500/40 shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-[11px] text-slate-100 hover:border-emerald-400 transition-colors cursor-pointer"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10B981] shrink-0" aria-hidden="true" />
@@ -342,6 +353,7 @@ export function DistrictMap({
             <button
               type="button"
               onClick={() => onSelectFacility(atRiskFacility.id)}
+              aria-label={`Inspect at-risk facility ${atRiskFacility.facility_name}`}
               className="pointer-events-auto inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0B132B]/90 backdrop-blur-md border border-red-500/45 shadow-[0_4px_20px_rgba(0,0,0,0.5)] text-[11px] text-slate-100 hover:border-red-400 transition-colors cursor-pointer"
             >
               <span className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_8px_#EF4444] shrink-0" aria-hidden="true" />
@@ -357,7 +369,10 @@ export function DistrictMap({
       )}
 
       {/* Compact Dark Glass Map Legend Overlay */}
-      <div className="absolute bottom-3 left-3 right-3 sm:right-auto z-[400] bg-[#0B132B]/90 backdrop-blur-md border border-slate-700/60 rounded-xl px-3 py-2 text-[11px] text-slate-200 shadow-lg flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div
+        aria-label="Map status legend"
+        className="absolute bottom-3 left-3 right-3 sm:right-auto z-[400] bg-[#0B132B]/90 backdrop-blur-md border border-slate-700/60 rounded-xl px-3 py-2 text-[11px] text-slate-200 shadow-lg flex flex-wrap items-center gap-x-3 gap-y-1"
+      >
         <span className="inline-flex items-center gap-1.5 font-medium">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_6px_#10B981] inline-block" aria-hidden="true" />
           Surplus
@@ -371,7 +386,7 @@ export function DistrictMap({
           At Risk
         </span>
         <span className="inline-flex items-center gap-1.5 font-medium">
-          <span className="w-2.5 h-2.5 rounded-full bg-slate-500 inline-block" aria-hidden="true" />
+          <span className="w-2.5 h-2.5 rounded-full bg-slate-400 inline-block" aria-hidden="true" />
           Stale
         </span>
         <span className="inline-flex items-center gap-1.5 font-medium text-cyan-300">
@@ -381,4 +396,4 @@ export function DistrictMap({
       </div>
     </div>
   );
-}
+});

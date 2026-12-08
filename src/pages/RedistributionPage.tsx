@@ -25,7 +25,7 @@ import { StatusText, VedLabel } from '../components/StatusIndicator';
 type TabKey = 'recommended' | 'transfers' | 'procurement';
 
 export function RedistributionPage() {
-  const { role, actor, globalSearch, refreshTick, triggerRefresh, notify } = useAppContext();
+  const { role, actor, debouncedSearch, refreshTick, triggerRefresh, notify } = useAppContext();
   const [activeTab, setActiveTab] = useState<TabKey>('recommended');
   const [recommendations, setRecommendations] = useState<TransferRecommendation[]>([]);
   const [rejectedCandidates, setRejectedCandidates] = useState<RejectedCandidate[]>([]);
@@ -35,14 +35,17 @@ export function RedistributionPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedRecId, setExpandedRecId] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceRecalc = false) => {
     setLoading(true);
     try {
       const [redRes, trfRes, poRes] = await Promise.all([
         apiFetch<{
           recommendations: TransferRecommendation[];
           rejected_candidates: RejectedCandidate[];
-        }>('/api/redistribution/run', { method: 'POST', role, actor }),
+        }>(
+          forceRecalc ? '/api/redistribution/run' : '/api/redistribution/recommendations',
+          { method: forceRecalc ? 'POST' : 'GET', role, actor }
+        ),
         apiFetch<{ transfers: TransferOrder[] }>('/api/transfers', { role, actor }),
         apiFetch<{ purchase_orders: PurchaseOrder[] }>('/api/procurement/orders', { role, actor }),
       ]);
@@ -69,10 +72,10 @@ export function RedistributionPage() {
   }, [role, actor, notify]);
 
   useEffect(() => {
-    loadAll();
+    loadAll(false);
   }, [loadAll, refreshTick]);
 
-  const query = globalSearch.trim().toLowerCase();
+  const query = debouncedSearch.trim().toLowerCase();
 
   const filteredRecs = useMemo(
     () =>
@@ -247,7 +250,7 @@ export function RedistributionPage() {
 
         <button
           type="button"
-          onClick={loadAll}
+          onClick={() => loadAll(true)}
           disabled={loading}
           className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-[#111A30]/80 hover:bg-slate-800 border border-slate-700/60 hover:border-blue-500/50 rounded-xl cursor-pointer whitespace-nowrap transition-colors"
         >
@@ -475,15 +478,18 @@ export function RedistributionPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">
+                Lateral transfer orders lifecycle tracking transfer code, route, medicine, batch, quantity, status, and actions
+              </caption>
               <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                 <tr>
-                  <th className="text-left font-medium px-4 py-3">Transfer Code</th>
-                  <th className="text-left font-medium px-4 py-3">Route</th>
-                  <th className="text-left font-medium px-4 py-3">Medicine &amp; Batch</th>
-                  <th className="text-right font-medium px-4 py-3">Qty</th>
-                  <th className="text-left font-medium px-4 py-3">Status</th>
-                  <th className="text-left font-medium px-4 py-3">Approved By</th>
-                  <th className="text-right font-medium px-4 py-3">Lifecycle Action</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Transfer Code</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Route</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Medicine &amp; Batch</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Qty</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Status</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Approved By</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Lifecycle Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -590,7 +596,7 @@ export function RedistributionPage() {
                             </button>
                           )}
                           {['CLOSED', 'REJECTED', 'CANCELLED'].includes(trf.status) && (
-                            <span className="text-[11px] text-slate-500">Completed</span>
+                            <span className="text-[11px] text-slate-300">Completed</span>
                           )}
                         </div>
                       </td>
@@ -624,15 +630,18 @@ export function RedistributionPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">
+                Central warehouse purchase orders generated as fallback procurement for uncovered shortages
+              </caption>
               <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                 <tr>
-                  <th className="text-left font-medium px-4 py-3">PO Code</th>
-                  <th className="text-left font-medium px-4 py-3">Facility &amp; Medicine</th>
-                  <th className="text-right font-medium px-4 py-3">Qty</th>
-                  <th className="text-right font-medium px-4 py-3">Est. Cost</th>
-                  <th className="text-left font-medium px-4 py-3">Reason</th>
-                  <th className="text-left font-medium px-4 py-3">Status</th>
-                  <th className="text-right font-medium px-4 py-3">Action</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">PO Code</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Facility &amp; Medicine</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Qty</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Est. Cost</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Reason</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Status</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -714,7 +723,7 @@ export function RedistributionPage() {
                             </button>
                           )}
                           {['DELIVERED', 'REJECTED'].includes(po.status) && (
-                            <span className="text-[11px] text-slate-500">Finalized</span>
+                            <span className="text-[11px] text-slate-300">Finalized</span>
                           )}
                         </div>
                       </td>

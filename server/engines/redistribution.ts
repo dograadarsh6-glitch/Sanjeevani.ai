@@ -10,23 +10,23 @@ import type {
   RoadAccessibility,
   SimulationParams,
   TransferRecommendation,
-  VedTier,
 } from '../../shared/types.ts';
+import {
+  FORECAST_CONSTANTS,
+  REDISTRIBUTION_CONSTANTS,
+  VED_PRIORITY_WEIGHT,
+} from '../../src/shared/constants.ts';
 import { calculateBatchBreakdown, calculateDaysOfStock, daysBetween } from './forecasting.ts';
 
-const VED_WEIGHT: Record<VedTier, number> = {
-  VITAL: 3,
-  ESSENTIAL: 2,
-  DESIRABLE: 1,
-};
-
+/**
+ * Computes straight-line geographic distance in kilometers via the Haversine formula.
+ */
 export function haversineDistanceKm(
   lat1: number,
   lon1: number,
   lat2: number,
   lon2: number
 ): number {
-  const R = 6371;
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
@@ -34,9 +34,13 @@ export function haversineDistanceKm(
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Number((R * c).toFixed(2));
+  return Number((REDISTRIBUTION_CONSTANTS.EARTH_RADIUS_KM * c).toFixed(2));
 }
 
+/**
+ * Stage 3: Evaluates road corridor passability and estimated transit duration
+ * given donor/recipient road classifications and active monsoon/logistics scenarios.
+ */
 export function evaluateRouteLogistics(
   distanceKm: number,
   donorRoad: RoadAccessibility,
@@ -62,44 +66,54 @@ export function evaluateRouteLogistics(
     };
   }
 
-  let speedKmh = 30;
-  let dispatchOverheadHours = 0.4;
+  let speedKmh: number = REDISTRIBUTION_CONSTANTS.SPEED_ALL_WEATHER_KMH;
+  let dispatchOverheadHours: number = REDISTRIBUTION_CONSTANTS.DISPATCH_OVERHEAD_ALL_WEATHER_H;
 
   if (donorRoad === 'MONSOON_PRONE' || recipientRoad === 'MONSOON_PRONE') {
-    speedKmh = 18;
-    dispatchOverheadHours = 0.55;
+    speedKmh = REDISTRIBUTION_CONSTANTS.SPEED_MONSOON_PRONE_KMH;
+    dispatchOverheadHours = REDISTRIBUTION_CONSTANTS.DISPATCH_OVERHEAD_MONSOON_H;
   } else if (donorRoad === 'RURAL_FAIR' || recipientRoad === 'RURAL_FAIR') {
-    speedKmh = 22;
-    dispatchOverheadHours = 0.45;
+    speedKmh = REDISTRIBUTION_CONSTANTS.SPEED_RURAL_FAIR_KMH;
+    dispatchOverheadHours = REDISTRIBUTION_CONSTANTS.DISPATCH_OVERHEAD_RURAL_FAIR_H;
   }
 
-  if (logistics === 'RURAL_DISRUPTION') {
-    if (donorRoad !== 'ALL_WEATHER' || recipientRoad !== 'ALL_WEATHER') {
-      speedKmh = Math.max(10, speedKmh * 0.55);
-      dispatchOverheadHours += 0.7;
-    }
+  if (logistics === 'RURAL_DISRUPTION' && (donorRoad !== 'ALL_WEATHER' || recipientRoad !== 'ALL_WEATHER')) {
+    speedKmh = Math.max(
+      REDISTRIBUTION_CONSTANTS.RURAL_DISRUPTION_MIN_SPEED_KMH,
+      speedKmh * REDISTRIBUTION_CONSTANTS.RURAL_DISRUPTION_SPEED_FACTOR
+    );
+    dispatchOverheadHours += REDISTRIBUTION_CONSTANTS.RURAL_DISRUPTION_EXTRA_OVERHEAD_H;
   }
 
-  // Approximate road distance factor over straight-line Haversine (~1.25x)
-  const estRoadKm = distanceKm * 1.25;
+  const estRoadKm = Math.max(0, distanceKm) * REDISTRIBUTION_CONSTANTS.ROAD_TORTUOSITY_FACTOR;
   const travelTimeHours = Number((estRoadKm / speedKmh + dispatchOverheadHours).toFixed(2));
-
   return { accessible: true, travelTimeHours };
 }
 
+/**
+ * Stage 5: Donor Protection Formula preventing secondary stockouts at donor facilities.
+ * `protectedMinimum = ceil(demand * (protectionHorizonDays + safetyStockDays))`
+ * `safeSurplus = max(0, availableStock - protectedMinimum)`
+ */
 export function calculateDonorSafeSurplus(
   availableStock: number,
   forecastDailyDemand: number,
   donorProtectionHorizonDays: number,
   donorSafetyStockDays: number
 ): { protectedMinimum: number; safeSurplus: number } {
+  const safeDemand = Math.max(0, forecastDailyDemand);
   const protectedMinimum = Math.ceil(
-    forecastDailyDemand * (donorProtectionHorizonDays + donorSafetyStockDays)
+    safeDemand * (Math.max(0, donorProtectionHorizonDays) + Math.max(0, donorSafetyStockDays))
   );
-  const safeSurplus = Math.max(0, availableStock - protectedMinimum);
+  const safeSurplus = Math.max(0, Math.floor(availableStock) - protectedMinimum);
   return { protectedMinimum, safeSurplus };
 }
 
+/**
+ * Stage 4a: Clinically governed medicine compatibility check.
+ * Allows exact SKU match or identical approved substitution group, strength, dosage form,
+ * and route of administration (flagged for mandatory DMO clinical approval).
+ */
 export function checkMedicineCompatibility(
   recipientMed: Medicine,
   donorMed: Medicine
@@ -118,7 +132,6 @@ export function checkMedicineCompatibility(
     };
   }
 
-  // Strict clinical substitution group check — NEVER fuzzy text matching
   if (
     recipientMed.approved_substitution_group &&
     donorMed.approved_substitution_group &&
@@ -143,6 +156,10 @@ export function checkMedicineCompatibility(
   };
 }
 
+/**
+ * Stage 4b: Hard cold-chain eligibility constraint (2°C–8°C).
+ * Rejects lateral transfer whenever donor, recipient, or transit cold-chain validation is absent.
+ */
 export function checkColdChainEligibility(
   medicine: Medicine,
   donor: Facility,
@@ -188,6 +205,10 @@ export interface FefoBatchCandidate {
   maxConsumableBeforeExpiry: number;
 }
 
+/**
+ * Stage 6: First-Expired, First-Out (FEFO) batch selector enforcing the
+ * recipient consumption-before-expiry rule across transit time and expiry buffer.
+ */
 export function selectFefoEligibleBatches(params: {
   batches: InventoryBatch[];
   allocatedByBatch: Map<string, number>;
@@ -211,18 +232,17 @@ export function selectFefoEligibleBatches(params: {
   const eligible: FefoBatchCandidate[] = [];
   const rejectedForExpiry: Array<{ batchNo: string; daysUntilExpiry: number; reason: string }> = [];
 
-  // Sort ascending by expiry_date (FEFO: First-Expired, First-Out)
   const sorted = [...batches].sort(
     (a, b) => new Date(a.expiry_date).getTime() - new Date(b.expiry_date).getTime()
   );
 
-  const transitDays = transitTimeHours / 24;
+  const transitDays = Math.max(0, transitTimeHours) / 24;
+  const effectiveDemand = Math.max(recipientDailyDemand, REDISTRIBUTION_CONSTANTS.MIN_EFFECTIVE_RECIPIENT_DEMAND);
 
   for (const batch of sorted) {
     const bd = calculateBatchBreakdown(batch, referenceDate);
     const alreadyAllocated = allocatedByBatch.get(batch.id) ?? 0;
     const remainingAvailable = Math.max(0, bd.available - alreadyAllocated);
-
     if (remainingAvailable <= 0) continue;
 
     const daysUntilExpiry = daysBetween(batch.expiry_date, referenceDate);
@@ -237,9 +257,7 @@ export function selectFefoEligibleBatches(params: {
       continue;
     }
 
-    const effectiveDemand = Math.max(recipientDailyDemand, 0.5);
     const maxConsumableBeforeExpiry = Math.floor(usableDaysAtRecipient * effectiveDemand);
-
     if (maxConsumableBeforeExpiry <= 0) {
       rejectedForExpiry.push({
         batchNo: batch.batch_no,
@@ -260,6 +278,10 @@ export function selectFefoEligibleBatches(params: {
   return { eligible, rejectedForExpiry };
 }
 
+/**
+ * Computes the safe transfer quantity as the minimum of donor safe surplus,
+ * recipient deficit, eligible FEFO batch quantity, and recipient pre-expiry consumption cap.
+ */
 export function calculateTransferQuantity(params: {
   donorSafeSurplus: number;
   recipientStockDeficit: number;
@@ -285,6 +307,189 @@ export interface RedistributionResult {
   fallbackPurchaseOrders: PurchaseOrder[];
 }
 
+interface ScoredCandidate {
+  donor: Facility;
+  donorMed: Medicine;
+  donorForecast: ForecastItem;
+  compatibility: ReturnType<typeof checkMedicineCompatibility>;
+  distanceKm: number;
+  travelTimeHours: number;
+  batchCandidate: FefoBatchCandidate;
+  transferQty: number;
+  donorDosAfter: number | null;
+  score: number;
+}
+
+interface OptimizationIndexes {
+  facilityMap: Map<string, Facility>;
+  medicineMap: Map<string, Medicine>;
+  forecastByKey: Map<string, ForecastItem>;
+  batchesByFacMed: Map<string, InventoryBatch[]>;
+  compatibleMedsByReqId: Map<string, Medicine[]>;
+  donorsWithStockByMedId: Map<string, Facility[]>;
+}
+
+/** Pre-indexes all lookup tables once in O(F + M + B + N) to eliminate nested O(N²) scans. */
+function buildOptimizationIndexes(
+  facilities: Facility[],
+  medicines: Medicine[],
+  batches: InventoryBatch[],
+  forecasts: ForecastItem[]
+): OptimizationIndexes {
+  const facilityMap = new Map(facilities.map((f) => [f.id, f]));
+  const medicineMap = new Map(medicines.map((m) => [m.id, m]));
+  const forecastByKey = new Map(forecasts.map((f) => [`${f.facility_id}::${f.medicine_id}`, f]));
+
+  const batchesByFacMed = new Map<string, InventoryBatch[]>();
+  for (const b of batches) {
+    const key = `${b.facility_id}::${b.medicine_id}`;
+    const existing = batchesByFacMed.get(key);
+    if (existing) existing.push(b);
+    else batchesByFacMed.set(key, [b]);
+  }
+
+  const compatibleMedsByReqId = new Map<string, Medicine[]>();
+  for (const reqMed of medicines) {
+    const compatList: Medicine[] = [];
+    for (const candMed of medicines) {
+      if (checkMedicineCompatibility(reqMed, candMed).compatible) {
+        compatList.push(candMed);
+      }
+    }
+    compatibleMedsByReqId.set(reqMed.id, compatList);
+  }
+
+  const donorsWithStockByMedId = new Map<string, Facility[]>();
+  for (const f of forecasts) {
+    if (f.available_quantity <= 0) continue;
+    const fac = facilityMap.get(f.facility_id);
+    if (!fac) continue;
+    const list = donorsWithStockByMedId.get(f.medicine_id);
+    if (list) list.push(fac);
+    else donorsWithStockByMedId.set(f.medicine_id, [fac]);
+  }
+
+  return {
+    facilityMap,
+    medicineMap,
+    forecastByKey,
+    batchesByFacMed,
+    compatibleMedsByReqId,
+    donorsWithStockByMedId,
+  };
+}
+
+/** Stage 7: Multi-criteria explainable ranking score (exact match, FEFO urgency, speed, resilience, coverage). */
+function computeCandidateScore(params: {
+  isSubstitution: boolean;
+  daysUntilExpiry: number;
+  travelTimeHours: number;
+  donorDosAfter: number | null;
+  transferQty: number;
+  remainingDeficit: number;
+}): number {
+  const exactMatchBonus = params.isSubstitution ? 0 : REDISTRIBUTION_CONSTANTS.SCORE_EXACT_MATCH_BONUS;
+  const fefoUrgencyBonus =
+    params.daysUntilExpiry <= REDISTRIBUTION_CONSTANTS.SCORE_FEFO_URGENT_DAYS
+      ? REDISTRIBUTION_CONSTANTS.SCORE_FEFO_URGENT_BONUS
+      : params.daysUntilExpiry <= REDISTRIBUTION_CONSTANTS.SCORE_FEFO_MEDIUM_DAYS
+        ? REDISTRIBUTION_CONSTANTS.SCORE_FEFO_MEDIUM_BONUS
+        : REDISTRIBUTION_CONSTANTS.SCORE_FEFO_BASE_BONUS;
+  const travelScore = Math.max(
+    0,
+    REDISTRIBUTION_CONSTANTS.SCORE_TRAVEL_MAX -
+      params.travelTimeHours * REDISTRIBUTION_CONSTANTS.SCORE_TRAVEL_PENALTY_PER_HOUR
+  );
+  const resilienceScore = Math.min(
+    REDISTRIBUTION_CONSTANTS.SCORE_RESILIENCE_MAX,
+    (params.donorDosAfter ?? REDISTRIBUTION_CONSTANTS.SCORE_RESILIENCE_MAX) *
+      REDISTRIBUTION_CONSTANTS.SCORE_RESILIENCE_FACTOR
+  );
+  const coverageRatio =
+    (params.transferQty / Math.max(1, params.remainingDeficit)) *
+    REDISTRIBUTION_CONSTANTS.SCORE_COVERAGE_WEIGHT;
+
+  return Number(
+    (exactMatchBonus + fefoUrgencyBonus + travelScore + resilienceScore + coverageRatio).toFixed(1)
+  );
+}
+
+function classifyOrderPriority(deficitItem: ForecastItem): 'CRITICAL' | 'HIGH' | 'MEDIUM' {
+  if (
+    deficitItem.ved_tier === 'VITAL' ||
+    (deficitItem.days_of_stock ?? 99) <= REDISTRIBUTION_CONSTANTS.CRITICAL_PRIORITY_DOS_DAYS
+  ) {
+    return 'CRITICAL';
+  }
+  return deficitItem.risk_status === 'RED' ? 'HIGH' : 'MEDIUM';
+}
+
+function createFallbackPurchaseOrder(params: {
+  poIndex: number;
+  recipient: Facility;
+  reqMedicine: Medicine;
+  deficitItem: ForecastItem;
+  remainingDeficit: number;
+  coldChainBlocked: boolean;
+  itemRejected: RejectedCandidate[];
+  policy: PolicySettings;
+  referenceDate: Date;
+}): PurchaseOrder {
+  const {
+    poIndex,
+    recipient,
+    reqMedicine,
+    deficitItem,
+    remainingDeficit,
+    coldChainBlocked,
+    itemRejected,
+    policy,
+    referenceDate,
+  } = params;
+
+  const expectedDelivery = new Date(
+    referenceDate.getTime() + deficitItem.replenishment_lead_days * FORECAST_CONSTANTS.MS_PER_DAY
+  ).toISOString();
+
+  let reason: string;
+  if (coldChainBlocked) {
+    reason = `Lateral transfer blocked by cold-chain safety constraint (${recipient.facility_name} lacks verified 2°C–8°C storage). Escalated to Central Warehouse & District Cold-Chain Officer for emergency cold-box / ILR restoration.`;
+  } else if (itemRejected.length > 0) {
+    const stages = [...new Set(itemRejected.map((r) => r.rejection_stage))].join(', ');
+    reason = `No sufficient safe local donor within ${policy.maxRedistributionRadiusKm} km (${itemRejected.length} nearby candidate(s) rejected: ${stages}). Central replenishment required for ${remainingDeficit} ${reqMedicine.standard_unit}s.`;
+  } else {
+    reason = `No local surplus available in Suryanagar District for ${deficitItem.medicine_name}. Central Warehouse procurement required for ${remainingDeficit} ${reqMedicine.standard_unit}s.`;
+  }
+
+  return {
+    id: `po_auto_${poIndex}_${recipient.id}_${reqMedicine.id}`,
+    purchase_order_code: `PO-SN-2026-${String(100 + poIndex).padStart(3, '0')}`,
+    facility_id: recipient.id,
+    facility_name: recipient.facility_name,
+    medicine_id: reqMedicine.id,
+    medicine_name: deficitItem.medicine_name,
+    ved_tier: deficitItem.ved_tier,
+    requested_quantity: remainingDeficit,
+    priority: classifyOrderPriority(deficitItem),
+    reason,
+    expected_delivery_date: expectedDelivery,
+    status: 'PROPOSED',
+    approved_by: null,
+    metadata: {
+      unit: reqMedicine.standard_unit,
+      estimated_cost_inr: Number((remainingDeficit * reqMedicine.unit_cost_inr).toFixed(2)),
+      rejected_local_donors: itemRejected.length,
+      cold_chain_blocked: coldChainBlocked,
+    },
+    created_at: referenceDate.toISOString(),
+  };
+}
+
+/**
+ * Runs the 10-stage predictive lateral redistribution optimization engine across Suryanagar District.
+ * Uses pre-built O(1) Maps for medicines, batches, and donor availability to eliminate O(N²) loops,
+ * while preventing double allocation across concurrent shortages.
+ */
 export function runRedistributionOptimization(params: {
   facilities: Facility[];
   medicines: Medicine[];
@@ -304,17 +509,10 @@ export function runRedistributionOptimization(params: {
     referenceDate = new Date(),
   } = params;
 
-  const facilityMap = new Map(facilities.map((f) => [f.id, f]));
-  const medicineMap = new Map(medicines.map((m) => [m.id, m]));
-  const forecastByKey = new Map(
-    forecasts.map((f) => [`${f.facility_id}::${f.medicine_id}`, f])
-  );
-
-  // Track running allocations so batch stock & donor surplus are NEVER double-allocated
+  const idx = buildOptimizationIndexes(facilities, medicines, batches, forecasts);
   const allocatedByBatch = new Map<string, number>();
   const allocatedByDonorKey = new Map<string, number>();
 
-  // Identify needy recipients (RED or AMBER with positive deficit, not STALE)
   const needyItems = forecasts
     .filter(
       (f) =>
@@ -323,68 +521,48 @@ export function runRedistributionOptimization(params: {
         f.stock_deficit > 0
     )
     .sort((a, b) => {
-      // 1. VED Priority: VITAL > ESSENTIAL > DESIRABLE
-      const vedDiff = VED_WEIGHT[b.ved_tier] - VED_WEIGHT[a.ved_tier];
+      const vedDiff = VED_PRIORITY_WEIGHT[b.ved_tier] - VED_PRIORITY_WEIGHT[a.ved_tier];
       if (vedDiff !== 0) return vedDiff;
-      // 2. RED before AMBER
-      if (a.risk_status !== b.risk_status) {
-        return a.risk_status === 'RED' ? -1 : 1;
-      }
-      // 3. Lowest DOS first
+      if (a.risk_status !== b.risk_status) return a.risk_status === 'RED' ? -1 : 1;
       return (a.days_of_stock ?? 999) - (b.days_of_stock ?? 999);
     });
 
   const recommendations: TransferRecommendation[] = [];
   const allRejected: RejectedCandidate[] = [];
   const fallbackPurchaseOrders: PurchaseOrder[] = [];
-
   let recIndex = 1;
   let poIndex = 1;
 
   for (const deficitItem of needyItems) {
-    const recipient = facilityMap.get(deficitItem.facility_id);
-    const reqMedicine = medicineMap.get(deficitItem.medicine_id);
+    const recipient = idx.facilityMap.get(deficitItem.facility_id);
+    const reqMedicine = idx.medicineMap.get(deficitItem.medicine_id);
     if (!recipient || !reqMedicine) continue;
 
     let remainingDeficit = deficitItem.stock_deficit;
     const itemRejected: RejectedCandidate[] = [];
     let coldChainBlocked = false;
-
-    interface ScoredCandidate {
-      donor: Facility;
-      donorMed: Medicine;
-      donorForecast: ForecastItem;
-      compatibility: ReturnType<typeof checkMedicineCompatibility>;
-      distanceKm: number;
-      travelTimeHours: number;
-      batchCandidate: FefoBatchCandidate;
-      transferQty: number;
-      donorDosAfter: number | null;
-      score: number;
-    }
-
     const validCandidates: ScoredCandidate[] = [];
 
-    for (const donor of facilities) {
-      if (donor.id === recipient.id) continue;
+    // Gather only donor facilities that actually hold a compatible medicine with >0 available stock
+    const compatibleMeds = idx.compatibleMedsByReqId.get(reqMedicine.id) ?? [];
+    const donorCompatMedsMap = new Map<string, { donor: Facility; meds: Medicine[] }>();
+    for (const candMed of compatibleMeds) {
+      const donors = idx.donorsWithStockByMedId.get(candMed.id) ?? [];
+      for (const donor of donors) {
+        if (donor.id === recipient.id) continue;
+        const entry = donorCompatMedsMap.get(donor.id);
+        if (entry) entry.meds.push(candMed);
+        else donorCompatMedsMap.set(donor.id, { donor, meds: [candMed] });
+      }
+    }
 
+    for (const { donor, meds: compatibleDonorMeds } of donorCompatMedsMap.values()) {
       const distanceKm = haversineDistanceKm(
         recipient.latitude,
         recipient.longitude,
         donor.latitude,
         donor.longitude
       );
-
-      // Find all compatible medicines held at this donor
-      const compatibleDonorMeds = medicines.filter((candMed) => {
-        const compat = checkMedicineCompatibility(reqMedicine, candMed);
-        if (!compat.compatible) return false;
-        const donorKey = `${donor.id}::${candMed.id}`;
-        const donorF = forecastByKey.get(donorKey);
-        return donorF && donorF.available_quantity > 0;
-      });
-
-      if (compatibleDonorMeds.length === 0) continue;
 
       // Stage 1: Distance radius check
       if (distanceKm > policy.maxRedistributionRadiusKm) {
@@ -404,7 +582,8 @@ export function runRedistributionOptimization(params: {
 
       // Stage 2: Stale donor check
       const donorHoursSinceSync =
-        (referenceDate.getTime() - new Date(donor.last_synced_at).getTime()) / 3600000;
+        (referenceDate.getTime() - new Date(donor.last_synced_at).getTime()) /
+        FORECAST_CONSTANTS.MS_PER_HOUR;
       if (donorHoursSinceSync > policy.freshnessThresholdHours) {
         itemRejected.push({
           recipient_facility_id: recipient.id,
@@ -461,20 +640,18 @@ export function runRedistributionOptimization(params: {
         continue;
       }
 
-      // Evaluate each compatible medicine (exact match prioritized over approved substitute)
+      // Stage 5–7: Evaluate compatible medicines at this donor
       for (const donorMed of compatibleDonorMeds) {
         const compat = checkMedicineCompatibility(reqMedicine, donorMed);
         const donorKey = `${donor.id}::${donorMed.id}`;
-        const donorForecast = forecastByKey.get(donorKey);
+        const donorForecast = idx.forecastByKey.get(donorKey);
         if (!donorForecast) continue;
 
-        const alreadyTakenFromDonor = allocatedByDonorKey.get(donorKey) ?? 0;
         const effectiveDonorAvailable = Math.max(
           0,
-          donorForecast.available_quantity - alreadyTakenFromDonor
+          donorForecast.available_quantity - (allocatedByDonorKey.get(donorKey) ?? 0)
         );
 
-        // Stage 5: Donor Protection Formula
         const { protectedMinimum, safeSurplus } = calculateDonorSafeSurplus(
           effectiveDonorAvailable,
           donorForecast.forecast_daily_demand,
@@ -502,10 +679,7 @@ export function runRedistributionOptimization(params: {
           continue;
         }
 
-        // Stage 6: FEFO Batch Selection & Consumable-Before-Expiry Rule
-        const donorBatches = batches.filter(
-          (b) => b.facility_id === donor.id && b.medicine_id === donorMed.id
-        );
+        const donorBatches = idx.batchesByFacMed.get(donorKey) ?? [];
         const { eligible, rejectedForExpiry } = selectFefoEligibleBatches({
           batches: donorBatches,
           allocatedByBatch,
@@ -540,36 +714,21 @@ export function runRedistributionOptimization(params: {
           eligibleBatchAvailable: fefoBatch.availableQuantity,
           recipientConsumableBeforeExpiry: fefoBatch.maxConsumableBeforeExpiry,
         });
-
         if (transferQty <= 0) continue;
 
-        const donorRemainingAfter = effectiveDonorAvailable - transferQty;
         const donorDosAfter = calculateDaysOfStock(
-          donorRemainingAfter,
+          effectiveDonorAvailable - transferQty,
           donorForecast.forecast_daily_demand
         );
 
-        // Stage 7: Multi-criteria Explainable Ranking Score
-        // Higher score = better recommendation
-        const exactMatchBonus = compat.isSubstitution ? 0 : 25;
-        const fefoUrgencyBonus =
-          fefoBatch.daysUntilExpiry <= 60
-            ? 30
-            : fefoBatch.daysUntilExpiry <= 120
-              ? 16
-              : 5;
-        const travelScore = Math.max(0, 20 - route.travelTimeHours * 6);
-        const resilienceScore = Math.min(20, (donorDosAfter ?? 20) * 0.6);
-        const coverageRatio = (transferQty / Math.max(1, remainingDeficit)) * 20;
-        const score = Number(
-          (
-            exactMatchBonus +
-            fefoUrgencyBonus +
-            travelScore +
-            resilienceScore +
-            coverageRatio
-          ).toFixed(1)
-        );
+        const score = computeCandidateScore({
+          isSubstitution: compat.isSubstitution,
+          daysUntilExpiry: fefoBatch.daysUntilExpiry,
+          travelTimeHours: route.travelTimeHours,
+          donorDosAfter,
+          transferQty,
+          remainingDeficit,
+        });
 
         validCandidates.push({
           donor,
@@ -586,13 +745,11 @@ export function runRedistributionOptimization(params: {
       }
     }
 
-    // Sort valid candidates by highest score (exact match + FEFO expiry rescue + travel speed)
     validCandidates.sort((a, b) => b.score - a.score);
 
     for (const cand of validCandidates) {
       if (remainingDeficit <= 0) break;
 
-      // Recompute quantity against current remaining deficit & batch availability
       const donorKey = `${cand.donor.id}::${cand.donorMed.id}`;
       const alreadyTakenFromDonor = allocatedByDonorKey.get(donorKey) ?? 0;
       const effectiveDonorAvailable = Math.max(
@@ -618,10 +775,8 @@ export function runRedistributionOptimization(params: {
         eligibleBatchAvailable: batchAvail,
         recipientConsumableBeforeExpiry: cand.batchCandidate.maxConsumableBeforeExpiry,
       });
-
       if (qty <= 0) continue;
 
-      // Reserve in-memory for this optimization pass (prevents double-allocation)
       allocatedByBatch.set(cand.batchCandidate.batch.id, batchAlreadyAlloc + qty);
       allocatedByDonorKey.set(donorKey, alreadyTakenFromDonor + qty);
       remainingDeficit -= qty;
@@ -638,15 +793,9 @@ export function runRedistributionOptimization(params: {
       );
 
       const estValue = Number((qty * cand.donorMed.unit_cost_inr).toFixed(2));
-      const isNearExpiryRescue = cand.batchCandidate.daysUntilExpiry <= 75;
+      const isNearExpiryRescue =
+        cand.batchCandidate.daysUntilExpiry <= FORECAST_CONSTANTS.NEAR_EXPIRY_RESCUE_DAYS;
       const wastageSaved = isNearExpiryRescue ? estValue : 0;
-
-      const priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' =
-        deficitItem.ved_tier === 'VITAL' || (deficitItem.days_of_stock ?? 99) <= 4
-          ? 'CRITICAL'
-          : deficitItem.risk_status === 'RED'
-            ? 'HIGH'
-            : 'MEDIUM';
 
       const fefoNote = isNearExpiryRescue
         ? `FEFO priority: Batch ${cand.batchCandidate.batch.batch_no} expires in ${cand.batchCandidate.daysUntilExpiry}d (saving ₹${wastageSaved.toLocaleString('en-IN')} from expiry wastage).`
@@ -686,7 +835,7 @@ export function runRedistributionOptimization(params: {
         distance_km: cand.distanceKm,
         estimated_travel_time_hours: cand.travelTimeHours,
         ved_tier: deficitItem.ved_tier,
-        priority,
+        priority: classifyOrderPriority(deficitItem),
         score: cand.score,
         donor_dos_before: cand.donorForecast.days_of_stock,
         donor_dos_after: donorDosAfter,
@@ -701,50 +850,20 @@ export function runRedistributionOptimization(params: {
 
     allRejected.push(...itemRejected);
 
-    // Stage 8: Fallback Central Warehouse Purchase Order if deficit remains uncovered
     if (remainingDeficit > 0) {
-      const priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' =
-        deficitItem.ved_tier === 'VITAL' || (deficitItem.days_of_stock ?? 99) <= 4
-          ? 'CRITICAL'
-          : deficitItem.risk_status === 'RED'
-            ? 'HIGH'
-            : 'MEDIUM';
-
-      const expectedDelivery = new Date(
-        referenceDate.getTime() + deficitItem.replenishment_lead_days * 86400000
-      ).toISOString();
-
-      let reason: string;
-      if (coldChainBlocked) {
-        reason = `Lateral transfer blocked by cold-chain safety constraint (${recipient.facility_name} lacks verified 2°C–8°C storage). Escalated to Central Warehouse & District Cold-Chain Officer for emergency cold-box / ILR restoration.`;
-      } else if (itemRejected.length > 0) {
-        reason = `No sufficient safe local donor within ${policy.maxRedistributionRadiusKm} km (${itemRejected.length} nearby candidate(s) rejected: ${[...new Set(itemRejected.map((r) => r.rejection_stage))].join(', ')}). Central replenishment required for ${remainingDeficit} ${reqMedicine.standard_unit}s.`;
-      } else {
-        reason = `No local surplus available in Suryanagar District for ${deficitItem.medicine_name}. Central Warehouse procurement required for ${remainingDeficit} ${reqMedicine.standard_unit}s.`;
-      }
-
-      fallbackPurchaseOrders.push({
-        id: `po_auto_${poIndex}_${recipient.id}_${reqMedicine.id}`,
-        purchase_order_code: `PO-SN-2026-${String(100 + poIndex++).padStart(3, '0')}`,
-        facility_id: recipient.id,
-        facility_name: recipient.facility_name,
-        medicine_id: reqMedicine.id,
-        medicine_name: deficitItem.medicine_name,
-        ved_tier: deficitItem.ved_tier,
-        requested_quantity: remainingDeficit,
-        priority,
-        reason,
-        expected_delivery_date: expectedDelivery,
-        status: 'PROPOSED',
-        approved_by: null,
-        metadata: {
-          unit: reqMedicine.standard_unit,
-          estimated_cost_inr: Number((remainingDeficit * reqMedicine.unit_cost_inr).toFixed(2)),
-          rejected_local_donors: itemRejected.length,
-          cold_chain_blocked: coldChainBlocked,
-        },
-        created_at: referenceDate.toISOString(),
-      });
+      fallbackPurchaseOrders.push(
+        createFallbackPurchaseOrder({
+          poIndex: poIndex++,
+          recipient,
+          reqMedicine,
+          deficitItem,
+          remainingDeficit,
+          coldChainBlocked,
+          itemRejected,
+          policy,
+          referenceDate,
+        })
+      );
     }
   }
 

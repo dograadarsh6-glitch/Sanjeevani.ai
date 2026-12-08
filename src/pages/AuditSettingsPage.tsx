@@ -1,15 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, Save, ShieldCheck } from 'lucide-react';
 import type { AuditLog, PolicySettings } from '../../shared/types';
 import { useAppContext } from '../context/AppContext';
 import { apiFetch, DEMO_ROLES, formatDateTime } from '../lib/api';
 
 export function AuditSettingsPage() {
-  const { role, actor, refreshTick, triggerRefresh, notify } = useAppContext();
+  const { role, actor, debouncedSearch, refreshTick, triggerRefresh, notify } = useAppContext();
   const [tab, setTab] = useState<'audit' | 'policy'>('audit');
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [policy, setPolicy] = useState<PolicySettings | null>(null);
   const [saving, setSaving] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -30,9 +31,26 @@ export function AuditSettingsPage() {
 
   const isAdmin = role === 'DISTRICT_ADMIN';
 
+  const filteredLogs = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter(
+      (l) =>
+        l.actor.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.entity_type.toLowerCase().includes(q) ||
+        (l.reason || '').toLowerCase().includes(q)
+    );
+  }, [logs, debouncedSearch]);
+
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!policy) return;
+    if (policy.aiConfidenceThreshold < 0.5 || policy.aiConfidenceThreshold > 0.99) {
+      setPolicyError('AI Human-Review Confidence Gate must be between 0.50 and 0.99.');
+      return;
+    }
+    setPolicyError(null);
     setSaving(true);
     try {
       const res = await apiFetch<{ policy: PolicySettings }>('/api/settings/policy', {
@@ -45,7 +63,9 @@ export function AuditSettingsPage() {
       notify('District governance thresholds saved and recorded to audit trail.', 'success');
       triggerRefresh();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to update policy settings', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed to update policy settings';
+      setPolicyError(msg);
+      notify(msg, 'error');
     } finally {
       setSaving(false);
     }
@@ -105,29 +125,32 @@ export function AuditSettingsPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">
+                Immutable governance audit trail listing timestamps, actors, roles, actions, entities, and summaries
+              </caption>
               <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                 <tr>
-                  <th className="text-left font-medium px-4 py-3">Timestamp</th>
-                  <th className="text-left font-medium px-4 py-3">Actor &amp; Role</th>
-                  <th className="text-left font-medium px-4 py-3">Action</th>
-                  <th className="text-left font-medium px-4 py-3">Entity</th>
-                  <th className="text-left font-medium px-4 py-3">Reason / Summary</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Timestamp</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Actor &amp; Role</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Action</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Entity</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Reason / Summary</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
-                {logs.map((log) => (
+                {filteredLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-800/45 transition-colors">
-                    <td className="px-4 py-3 font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono tabular-nums text-slate-300 whitespace-nowrap">
                       {formatDateTime(log.timestamp)}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="font-medium text-white">{log.actor}</div>
-                      <div className="text-[11px] text-slate-400 font-mono">{log.role}</div>
+                      <div className="text-[11px] text-slate-300 font-mono">{log.role}</div>
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold text-cyan-300 whitespace-nowrap">
                       {log.action}
                     </td>
-                    <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-300 whitespace-nowrap">
                       {log.entity_type}:{log.entity_id.slice(0, 14)}
                     </td>
                     <td className="px-4 py-3 text-slate-200 max-w-md">
@@ -313,10 +336,21 @@ export function AuditSettingsPage() {
               </div>
             </div>
 
+            {policyError && (
+              <div
+                id="policy-form-error"
+                role="alert"
+                className="rounded-xl bg-red-950/60 border border-red-500/40 px-4 py-2.5 text-xs font-medium text-red-200"
+              >
+                {policyError}
+              </div>
+            )}
+
             <div className="pt-3 border-t border-slate-700/50 flex items-center justify-end">
               <button
                 type="submit"
                 disabled={!isAdmin || saving}
+                aria-describedby={policyError ? 'policy-form-error' : undefined}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 rounded-xl disabled:opacity-45 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" aria-hidden="true" />

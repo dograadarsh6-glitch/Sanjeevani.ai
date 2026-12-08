@@ -125,11 +125,12 @@ export function SimulatorPage() {
               <CloudRain className="w-4 h-4 text-cyan-400" aria-hidden="true" />
               <span>1. Weather Signal (Rainfall / Vector Surge)</span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Weather signal severity">
               {WEATHER_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={params.weather === opt.value}
                   onClick={() => setParams((p) => ({ ...p, weather: opt.value }))}
                   className={`text-left px-3 py-2.5 rounded-xl border text-xs transition-all cursor-pointer ${
                     params.weather === opt.value
@@ -140,7 +141,7 @@ export function SimulatorPage() {
                   <div className="font-semibold">{opt.label}</div>
                   <div
                     className={`text-[11px] font-mono mt-0.5 ${
-                      params.weather === opt.value ? 'text-cyan-200' : 'text-slate-400'
+                      params.weather === opt.value ? 'text-cyan-200' : 'text-slate-300'
                     }`}
                   >
                     {opt.hint}
@@ -156,11 +157,12 @@ export function SimulatorPage() {
               <Activity className="w-4 h-4 text-amber-400" aria-hidden="true" />
               <span>2. Disease Outbreak Signal</span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Disease outbreak severity">
               {OUTBREAK_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={params.outbreak === opt.value}
                   onClick={() => setParams((p) => ({ ...p, outbreak: opt.value }))}
                   className={`text-left px-3 py-2.5 rounded-xl border text-xs transition-all cursor-pointer ${
                     params.outbreak === opt.value
@@ -171,7 +173,7 @@ export function SimulatorPage() {
                   <div className="font-semibold">{opt.label}</div>
                   <div
                     className={`text-[11px] font-mono mt-0.5 ${
-                      params.outbreak === opt.value ? 'text-amber-100' : 'text-slate-400'
+                      params.outbreak === opt.value ? 'text-amber-100' : 'text-slate-300'
                     }`}
                   >
                     {opt.hint}
@@ -187,11 +189,12 @@ export function SimulatorPage() {
               <Truck className="w-4 h-4 text-indigo-400" aria-hidden="true" />
               <span>3. Road &amp; Warehouse Logistics</span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Road and warehouse logistics">
               {LOGISTICS_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={params.logistics === opt.value}
                   onClick={() => setParams((p) => ({ ...p, logistics: opt.value }))}
                   className={`text-left px-3 py-2.5 rounded-xl border text-xs transition-all cursor-pointer ${
                     params.logistics === opt.value
@@ -202,7 +205,7 @@ export function SimulatorPage() {
                   <div className="font-semibold">{opt.label}</div>
                   <div
                     className={`text-[11px] mt-0.5 ${
-                      params.logistics === opt.value ? 'text-indigo-100' : 'text-slate-400'
+                      params.logistics === opt.value ? 'text-indigo-100' : 'text-slate-300'
                     }`}
                   >
                     {opt.hint}
@@ -239,7 +242,7 @@ export function SimulatorPage() {
           </button>
         </div>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-5" aria-live="polite">
           {/* Before vs After Summary Strip */}
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-[#111A30]/80 backdrop-blur-md border border-red-500/35 rounded-2xl p-5">
@@ -314,15 +317,18 @@ export function SimulatorPage() {
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
+                <caption className="sr-only">
+                  Before and after simulation impact cascade showing facility SKU demand multiplier, days of stock shift, risk change, and triggered action
+                </caption>
                 <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                   <tr>
-                    <th className="text-left font-medium px-4 py-3">Facility</th>
-                    <th className="text-left font-medium px-4 py-3">Medicine</th>
-                    <th className="text-left font-medium px-4 py-3">VED</th>
-                    <th className="text-right font-medium px-4 py-3">Demand Mult.</th>
-                    <th className="text-right font-medium px-4 py-3">DOS (Before → After)</th>
-                    <th className="text-left font-medium px-4 py-3">Risk Shift</th>
-                    <th className="text-left font-medium px-4 py-3">System Action Triggered</th>
+                    <th scope="col" className="text-left font-medium px-4 py-3">Facility</th>
+                    <th scope="col" className="text-left font-medium px-4 py-3">Medicine</th>
+                    <th scope="col" className="text-left font-medium px-4 py-3">VED</th>
+                    <th scope="col" className="text-right font-medium px-4 py-3">Demand Mult.</th>
+                    <th scope="col" className="text-right font-medium px-4 py-3">DOS (Before → After)</th>
+                    <th scope="col" className="text-left font-medium px-4 py-3">Risk Shift</th>
+                    <th scope="col" className="text-left font-medium px-4 py-3">System Action Triggered</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
@@ -330,7 +336,7 @@ export function SimulatorPage() {
                     <tr key={`${d.facility_id}-${d.medicine_name}-${idx}`} className="hover:bg-slate-800/45">
                       <td className="px-4 py-3 font-medium text-white whitespace-nowrap">
                         {d.facility_name}
-                        <span className="ml-1.5 text-[11px] text-slate-400 font-normal">
+                        <span className="ml-1.5 text-[11px] text-slate-300 font-normal">
                           {d.facility_type}
                         </span>
                       </td>
@@ -342,14 +348,14 @@ export function SimulatorPage() {
                         ×{d.demand_multiplier_after}
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        <span className="text-slate-400">{d.before_dos}d</span>
-                        <span className="mx-1.5 text-slate-500">→</span>
+                        <span className="text-slate-300">{d.before_dos}d</span>
+                        <span className="mx-1.5 text-slate-400" aria-hidden="true">→</span>
                         <span className="font-bold text-white">{d.after_dos}d</span>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <RiskStatusLabel status={d.before_risk} compact />
-                          <ArrowRight className="w-3 h-3 text-slate-500" aria-hidden="true" />
+                          <ArrowRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
                           <RiskStatusLabel status={d.after_risk} compact />
                         </div>
                       </td>

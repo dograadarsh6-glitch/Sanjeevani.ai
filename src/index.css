@@ -30,6 +30,16 @@
     background-color: #0b132b;
     color: #f1f5f9;
   }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #22d3ee, 0 0 0 4px rgba(8, 14, 30, 0.9);
+  }
 }
 
 .tabular-nums {
@@ -78,13 +88,13 @@
 }
 
 .leaflet-control-attribution {
-  background: rgba(8, 14, 30, 0.78) !important;
-  color: #64748b !important;
+  background: rgba(8, 14, 30, 0.88) !important;
+  color: #cbd5e1 !important;
   font-size: 10px !important;
 }
 
 .leaflet-control-attribution a {
-  color: #94a3b8 !important;
+  color: #7dd3fc !important;
 }
 
 .leaflet-popup-content-wrapper {

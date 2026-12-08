@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import type { UserRole } from '../../shared/types';
+import { useDebounce } from '../hooks/useDebounce';
 import { apiFetch, DEMO_ROLES, type RoleConfig } from '../lib/api';
 
 interface ToastMessage {
@@ -14,6 +15,7 @@ interface AppContextValue {
   actor: string;
   setRole: (role: UserRole) => void;
   globalSearch: string;
+  debouncedSearch: string;
   setGlobalSearch: (val: string) => void;
   refreshTick: number;
   triggerRefresh: () => void;
@@ -29,11 +31,15 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [role, setRoleState] = useState<UserRole>('DMO');
   const [globalSearch, setGlobalSearch] = useState('');
+  const debouncedSearch = useDebounce(globalSearch, 250);
   const [refreshTick, setRefreshTick] = useState(0);
   const [resetting, setResetting] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const roleConfig = DEMO_ROLES.find((r) => r.role === role) ?? DEMO_ROLES[0];
+  const roleConfig = useMemo(
+    () => DEMO_ROLES.find((r) => r.role === role) ?? DEMO_ROLES[0],
+    [role]
+  );
 
   const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     setToast({ id: Date.now(), tone, text });
@@ -73,27 +79,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [roleConfig, triggerRefresh, notify]);
 
-  return (
-    <AppContext.Provider
-      value={{
-        roleConfig,
-        role: roleConfig.role,
-        actor: roleConfig.actorName,
-        setRole,
-        globalSearch,
-        setGlobalSearch,
-        refreshTick,
-        triggerRefresh,
-        resetting,
-        resetDemo,
-        toast,
-        notify,
-        clearToast,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const value = useMemo<AppContextValue>(
+    () => ({
+      roleConfig,
+      role: roleConfig.role,
+      actor: roleConfig.actorName,
+      setRole,
+      globalSearch,
+      debouncedSearch,
+      setGlobalSearch,
+      refreshTick,
+      triggerRefresh,
+      resetting,
+      resetDemo,
+      toast,
+      notify,
+      clearToast,
+    }),
+    [
+      roleConfig,
+      setRole,
+      globalSearch,
+      debouncedSearch,
+      refreshTick,
+      triggerRefresh,
+      resetting,
+      resetDemo,
+      toast,
+      notify,
+      clearToast,
+    ]
   );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
 
 export function useAppContext(): AppContextValue {

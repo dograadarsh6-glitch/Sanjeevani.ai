@@ -10,6 +10,7 @@ import type {
   VedTier,
   WeatherObservation,
 } from '../../shared/types.ts';
+import { FORECAST_CONSTANTS } from '../../src/shared/constants.ts';
 
 export interface BatchStockBreakdown {
   available: number;
@@ -20,11 +21,18 @@ export interface BatchStockBreakdown {
   daysUntilExpiry: number;
 }
 
+/**
+ * Computes whole days between an ISO date string and a reference timestamp.
+ */
 export function daysBetween(dateIso: string, referenceDate: Date): number {
   const target = new Date(dateIso);
-  return Math.floor((target.getTime() - referenceDate.getTime()) / 86400000);
+  return Math.floor((target.getTime() - referenceDate.getTime()) / FORECAST_CONSTANTS.MS_PER_DAY);
 }
 
+/**
+ * Splits a single inventory batch into available, reserved, quarantined, expired,
+ * and near-expiry stock quantities using a deterministic reference date.
+ */
 export function calculateBatchBreakdown(
   batch: InventoryBatch,
   referenceDate: Date = new Date()
@@ -37,7 +45,7 @@ export function calculateBatchBreakdown(
       available: 0,
       reserved: 0,
       quarantined: 0,
-      expired: batch.quantity_on_hand,
+      expired: Math.max(0, batch.quantity_on_hand),
       nearExpiry: 0,
       daysUntilExpiry,
     };
@@ -47,7 +55,7 @@ export function calculateBatchBreakdown(
     return {
       available: 0,
       reserved: 0,
-      quarantined: batch.quantity_on_hand,
+      quarantined: Math.max(0, batch.quantity_on_hand),
       expired: 0,
       nearExpiry: 0,
       daysUntilExpiry,
@@ -58,23 +66,27 @@ export function calculateBatchBreakdown(
     0,
     batch.quantity_on_hand - batch.quantity_reserved - batch.quantity_quarantined
   );
-  const nearExpiry = daysUntilExpiry <= 60 ? available : 0;
+  const nearExpiry = daysUntilExpiry <= FORECAST_CONSTANTS.NEAR_EXPIRY_WINDOW_DAYS ? available : 0;
 
   return {
     available,
-    reserved: batch.quantity_reserved,
-    quarantined: batch.quantity_quarantined,
+    reserved: Math.max(0, batch.quantity_reserved),
+    quarantined: Math.max(0, batch.quantity_quarantined),
     expired: 0,
     nearExpiry,
     daysUntilExpiry,
   };
 }
 
+/**
+ * Calculates weighted daily dispensing velocity:
+ * `weightedDailyDemand = weight7d * (dispense7d / 7) + weight30d * (dispense30d / 30)`.
+ */
 export function calculateWeightedDailyDemand(
   dispense7d: number,
   dispense30d: number,
-  weight7d: number = 0.6,
-  weight30d: number = 0.4
+  weight7d = 0.6,
+  weight30d = 0.4
 ): { average7d: number; average30d: number; weightedDailyDemand: number } {
   const average7d = Math.max(0, dispense7d) / 7;
   const average30d = Math.max(0, dispense30d) / 30;
@@ -86,6 +98,10 @@ export function calculateWeightedDailyDemand(
   };
 }
 
+/**
+ * Computes weather, seasonality, and outbreak demand multipliers for a medicine SKU
+ * based on live weather observations and active stress-test scenario parameters.
+ */
 export function calculateDemandMultipliers(
   medicine: Medicine,
   weatherObs: WeatherObservation | null,
@@ -106,11 +122,11 @@ export function calculateDemandMultipliers(
       weatherMultiplier = policy.rainfallMultiplierHeavy;
     } else if (scenario.weather === 'EXTREME') {
       weatherMultiplier = policy.rainfallMultiplierExtreme;
-    } else if (weatherObs && weatherObs.rainfall >= 30) {
+    } else if (weatherObs && weatherObs.rainfall >= FORECAST_CONSTANTS.RAINFALL_OBSERVATION_TRIGGER_MM) {
       weatherMultiplier = policy.rainfallMultiplierModerate;
     }
   } else if (sensitivity === 'AQI_RESPIRATORY') {
-    if (weatherObs && weatherObs.aqi >= 180) {
+    if (weatherObs && weatherObs.aqi >= FORECAST_CONSTANTS.AQI_RESPIRATORY_TRIGGER) {
       weatherMultiplier = policy.aqiRespiratoryMultiplier;
     }
   }
@@ -126,34 +142,44 @@ export function calculateDemandMultipliers(
     }
   }
 
-  const seasonalityMultiplier = 1.0;
-
   return {
     weatherMultiplier: Number(weatherMultiplier.toFixed(2)),
-    seasonalityMultiplier,
+    seasonalityMultiplier: 1.0,
     outbreakMultiplier: Number(outbreakMultiplier.toFixed(2)),
   };
 }
 
+/**
+ * Computes Days of Stock (DOS) while safely returning `null` for zero/near-zero demand
+ * to prevent division-by-zero or `Infinity` propagation.
+ */
 export function calculateDaysOfStock(
   availableQuantity: number,
   forecastDailyDemand: number
 ): number | null {
-  if (forecastDailyDemand <= 0.001) {
+  if (!Number.isFinite(forecastDailyDemand) || forecastDailyDemand <= FORECAST_CONSTANTS.ZERO_DEMAND_EPSILON) {
     return null;
   }
   return Number((Math.max(0, availableQuantity) / forecastDailyDemand).toFixed(1));
 }
 
+/**
+ * Computes the reorder point: `ceil(forecastDailyDemand * (replenishmentLeadDays + safetyStockDays))`.
+ */
 export function calculateReorderPoint(
   forecastDailyDemand: number,
   replenishmentLeadDays: number,
   safetyStockDays: number
 ): number {
-  if (forecastDailyDemand <= 0) return 0;
-  return Math.ceil(forecastDailyDemand * (replenishmentLeadDays + safetyStockDays));
+  if (!Number.isFinite(forecastDailyDemand) || forecastDailyDemand <= 0) return 0;
+  const effectiveDays = Math.max(0, replenishmentLeadDays) + Math.max(0, safetyStockDays);
+  return Math.ceil(forecastDailyDemand * effectiveDays);
 }
 
+/**
+ * Classifies clinical inventory risk status (`RED`, `AMBER`, `GREEN`, `GREY`).
+ * Enforces the hard governance rule that stale data is ALWAYS `GREY` and never `GREEN`.
+ */
 export function classifyRiskStatus(params: {
   isStale: boolean;
   daysOfStock: number | null;
@@ -171,7 +197,6 @@ export function classifyRiskStatus(params: {
     vedTier,
   } = params;
 
-  // Hard governance rule: NEVER mark stale inventory as GREEN
   if (isStale) {
     return {
       status: 'GREY',
@@ -206,7 +231,7 @@ export function classifyRiskStatus(params: {
     };
   }
 
-  if (vedTier === 'VITAL' && daysOfStock <= 5) {
+  if (vedTier === 'VITAL' && daysOfStock <= FORECAST_CONSTANTS.VITAL_IMMEDIATE_RISK_DAYS) {
     return {
       status: 'RED',
       reason: `VITAL medicine at immediate risk (${daysOfStock}d cover remaining).`,
@@ -226,6 +251,68 @@ export function classifyRiskStatus(params: {
   };
 }
 
+function indexBatchesBySku(batches: InventoryBatch[]): Map<string, InventoryBatch[]> {
+  const groups = new Map<string, InventoryBatch[]>();
+  for (const b of batches) {
+    const key = `${b.facility_id}::${b.medicine_id}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.push(b);
+    } else {
+      groups.set(key, [b]);
+    }
+  }
+  return groups;
+}
+
+function aggregateDispenseWindows(
+  transactions: InventoryTransaction[],
+  referenceDate: Date
+): { dispense7dMap: Map<string, number>; dispense30dMap: Map<string, number> } {
+  const dispense7dMap = new Map<string, number>();
+  const dispense30dMap = new Map<string, number>();
+  const refTime = referenceDate.getTime();
+  const cutoff7 = refTime - 7 * FORECAST_CONSTANTS.MS_PER_DAY;
+  const cutoff30 = refTime - 30 * FORECAST_CONSTANTS.MS_PER_DAY;
+  const upperBound = refTime + FORECAST_CONSTANTS.CLOCK_SKEW_TOLERANCE_MS;
+
+  for (const txn of transactions) {
+    if (txn.transaction_type !== 'DISPENSE') continue;
+    const ts = new Date(txn.transaction_timestamp).getTime();
+    if (ts < cutoff30 || ts > upperBound) continue;
+    const key = `${txn.facility_id}::${txn.medicine_id}`;
+    dispense30dMap.set(key, (dispense30dMap.get(key) ?? 0) + txn.quantity);
+    if (ts >= cutoff7) {
+      dispense7dMap.set(key, (dispense7dMap.get(key) ?? 0) + txn.quantity);
+    }
+  }
+
+  return { dispense7dMap, dispense30dMap };
+}
+
+function aggregateBatchTotals(batches: InventoryBatch[], referenceDate: Date) {
+  let availableQty = 0;
+  let reservedQty = 0;
+  let quarantinedQty = 0;
+  let expiredQty = 0;
+  let nearExpiryQty = 0;
+
+  for (const batch of batches) {
+    const bd = calculateBatchBreakdown(batch, referenceDate);
+    availableQty += bd.available;
+    reservedQty += bd.reserved;
+    quarantinedQty += bd.quarantined;
+    expiredQty += bd.expired;
+    nearExpiryQty += bd.nearExpiry;
+  }
+
+  return { availableQty, reservedQty, quarantinedQty, expiredQty, nearExpiryQty };
+}
+
+/**
+ * Computes O(N) district-wide medicine demand forecasts, dynamic DOS, reorder points,
+ * and risk statuses for all active `(facility, medicine)` pairs using Map-indexed lookups.
+ */
 export function computeDistrictForecasts(params: {
   facilities: Facility[];
   medicines: Medicine[];
@@ -249,39 +336,10 @@ export function computeDistrictForecasts(params: {
 
   const facilityMap = new Map(facilities.map((f) => [f.id, f]));
   const medicineMap = new Map(medicines.map((m) => [m.id, m]));
+  const batchGroups = indexBatchesBySku(batches);
+  const { dispense7dMap, dispense30dMap } = aggregateDispenseWindows(transactions, referenceDate);
 
-  // Aggregate batches per (facility_id, medicine_id)
-  const batchGroups = new Map<string, InventoryBatch[]>();
-  for (const b of batches) {
-    const key = `${b.facility_id}::${b.medicine_id}`;
-    const list = batchGroups.get(key) ?? [];
-    list.push(b);
-    batchGroups.set(key, list);
-  }
-
-  // Aggregate strictly DISPENSE transactions for 7d and 30d windows
-  const dispense7dMap = new Map<string, number>();
-  const dispense30dMap = new Map<string, number>();
-  const cutoff7 = referenceDate.getTime() - 7 * 86400000;
-  const cutoff30 = referenceDate.getTime() - 30 * 86400000;
-
-  for (const txn of transactions) {
-    if (txn.transaction_type !== 'DISPENSE') continue;
-    const ts = new Date(txn.transaction_timestamp).getTime();
-    const key = `${txn.facility_id}::${txn.medicine_id}`;
-    if (ts >= cutoff30 && ts <= referenceDate.getTime() + 60000) {
-      dispense30dMap.set(key, (dispense30dMap.get(key) ?? 0) + txn.quantity);
-      if (ts >= cutoff7) {
-        dispense7dMap.set(key, (dispense7dMap.get(key) ?? 0) + txn.quantity);
-      }
-    }
-  }
-
-  const allKeys = new Set<string>([
-    ...batchGroups.keys(),
-    ...dispense30dMap.keys(),
-  ]);
-
+  const allKeys = new Set<string>([...batchGroups.keys(), ...dispense30dMap.keys()]);
   const items: ForecastItem[] = [];
 
   for (const key of allKeys) {
@@ -290,67 +348,47 @@ export function computeDistrictForecasts(params: {
     const medicine = medicineMap.get(medicineId);
     if (!facility || !medicine) continue;
 
-    const groupBatches = batchGroups.get(key) ?? [];
-    let availableQty = 0;
-    let reservedQty = 0;
-    let quarantinedQty = 0;
-    let expiredQty = 0;
-    let nearExpiryQty = 0;
-
-    for (const batch of groupBatches) {
-      const bd = calculateBatchBreakdown(batch, referenceDate);
-      availableQty += bd.available;
-      reservedQty += bd.reserved;
-      quarantinedQty += bd.quarantined;
-      expiredQty += bd.expired;
-      nearExpiryQty += bd.nearExpiry;
-    }
-
+    const totals = aggregateBatchTotals(batchGroups.get(key) ?? [], referenceDate);
     const hoursSinceSync = Number(
       Math.max(
         0,
-        (referenceDate.getTime() - new Date(facility.last_synced_at).getTime()) / 3600000
+        (referenceDate.getTime() - new Date(facility.last_synced_at).getTime()) /
+          FORECAST_CONSTANTS.MS_PER_HOUR
       ).toFixed(1)
     );
     const isStale = hoursSinceSync > policy.freshnessThresholdHours;
 
-    const d7 = dispense7dMap.get(key) ?? 0;
-    const d30 = dispense30dMap.get(key) ?? 0;
     const { average7d, average30d, weightedDailyDemand } = calculateWeightedDailyDemand(
-      d7,
-      d30,
+      dispense7dMap.get(key) ?? 0,
+      dispense30dMap.get(key) ?? 0,
       policy.weight7d,
       policy.weight30d
     );
 
-    const weatherObs = weatherByFacility.get(facilityId) ?? null;
     const { weatherMultiplier, seasonalityMultiplier, outbreakMultiplier } =
-      calculateDemandMultipliers(medicine, weatherObs, scenario, policy);
+      calculateDemandMultipliers(medicine, weatherByFacility.get(facilityId) ?? null, scenario, policy);
 
     const forecastDailyDemand = Number(
       (weightedDailyDemand * weatherMultiplier * seasonalityMultiplier * outbreakMultiplier).toFixed(2)
     );
 
-    const baseLeadDays = Math.max(
-      1,
-      daysBetween(facility.next_expected_replenishment_date, referenceDate)
-    );
+    const baseLeadDays = Math.max(1, daysBetween(facility.next_expected_replenishment_date, referenceDate));
     const replenishmentLeadDays =
       scenario.logistics === 'CENTRAL_WAREHOUSE_DELAY'
-        ? baseLeadDays + 5
+        ? baseLeadDays + FORECAST_CONSTANTS.CENTRAL_WAREHOUSE_DELAY_EXTRA_DAYS
         : baseLeadDays;
 
-    const daysOfStock = calculateDaysOfStock(availableQty, forecastDailyDemand);
+    const daysOfStock = calculateDaysOfStock(totals.availableQty, forecastDailyDemand);
     const reorderPoint = calculateReorderPoint(
       forecastDailyDemand,
       replenishmentLeadDays,
       policy.recipientSafetyStockDays
     );
-    const stockDeficit = Math.max(0, reorderPoint - availableQty);
+    const stockDeficit = Math.max(0, reorderPoint - totals.availableQty);
 
     const projectedStockoutDate =
-      daysOfStock !== null && daysOfStock < 90
-        ? new Date(referenceDate.getTime() + Math.floor(daysOfStock) * 86400000)
+      daysOfStock !== null && daysOfStock < FORECAST_CONSTANTS.MAX_PROJECTED_STOCKOUT_HORIZON_DAYS
+        ? new Date(referenceDate.getTime() + Math.floor(daysOfStock) * FORECAST_CONSTANTS.MS_PER_DAY)
             .toISOString()
             .slice(0, 10)
         : null;
@@ -358,7 +396,7 @@ export function computeDistrictForecasts(params: {
     const { status: riskStatus, reason: riskReason } = classifyRiskStatus({
       isStale,
       daysOfStock,
-      availableQuantity: availableQty,
+      availableQuantity: totals.availableQty,
       replenishmentLeadDays,
       warningHorizonDays: policy.warningHorizonDays,
       vedTier: medicine.ved_tier,
@@ -379,12 +417,12 @@ export function computeDistrictForecasts(params: {
       standard_unit: medicine.standard_unit,
       unit_cost_inr: medicine.unit_cost_inr,
       cold_chain_required: medicine.cold_chain_required,
-      available_quantity: availableQty,
-      reserved_quantity: reservedQty,
-      quarantined_quantity: quarantinedQty,
-      expired_quantity: expiredQty,
-      near_expiry_quantity: nearExpiryQty,
-      near_expiry_value_inr: Number((nearExpiryQty * medicine.unit_cost_inr).toFixed(2)),
+      available_quantity: totals.availableQty,
+      reserved_quantity: totals.reservedQty,
+      quarantined_quantity: totals.quarantinedQty,
+      expired_quantity: totals.expiredQty,
+      near_expiry_quantity: totals.nearExpiryQty,
+      near_expiry_value_inr: Number((totals.nearExpiryQty * medicine.unit_cost_inr).toFixed(2)),
       average_7d: average7d,
       average_30d: average30d,
       weighted_daily_demand: weightedDailyDemand,
@@ -392,8 +430,12 @@ export function computeDistrictForecasts(params: {
       seasonality_multiplier: seasonalityMultiplier,
       outbreak_multiplier: outbreakMultiplier,
       forecast_daily_demand: forecastDailyDemand,
-      lower_demand_estimate: Number((forecastDailyDemand * 0.85).toFixed(2)),
-      upper_demand_estimate: Number((forecastDailyDemand * 1.2).toFixed(2)),
+      lower_demand_estimate: Number(
+        (forecastDailyDemand * FORECAST_CONSTANTS.LOWER_DEMAND_BAND_FACTOR).toFixed(2)
+      ),
+      upper_demand_estimate: Number(
+        (forecastDailyDemand * FORECAST_CONSTANTS.UPPER_DEMAND_BAND_FACTOR).toFixed(2)
+      ),
       days_of_stock: daysOfStock,
       projected_stockout_date: projectedStockoutDate,
       replenishment_lead_days: replenishmentLeadDays,

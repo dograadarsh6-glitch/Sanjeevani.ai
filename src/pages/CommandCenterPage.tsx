@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -20,15 +20,21 @@ import type {
   TransferRecommendation,
 } from '../../shared/types';
 import { useAppContext } from '../context/AppContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { apiFetch, formatDate, formatDateTime, formatINR } from '../lib/api';
-import { DistrictMap } from '../components/DistrictMap';
-import { StockoutForecastChart } from '../components/StockoutForecastChart';
 import { RiskStatusLabel, StatusText, VedLabel } from '../components/StatusIndicator';
+
+const DistrictMap = lazy(() =>
+  import('../components/DistrictMap').then((m) => ({ default: m.DistrictMap }))
+);
+const StockoutForecastChart = lazy(() =>
+  import('../components/StockoutForecastChart').then((m) => ({ default: m.StockoutForecastChart }))
+);
 
 const HERO_BACKDROP_URL = '/src/assets/images/hero_command_backdrop_1796750448286.jpg';
 
 export function CommandCenterPage() {
-  const { role, actor, globalSearch, refreshTick, triggerRefresh, notify } = useAppContext();
+  const { role, actor, debouncedSearch, refreshTick, triggerRefresh, notify } = useAppContext();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [forecasts, setForecasts] = useState<ForecastItem[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
@@ -68,9 +74,22 @@ export function CommandCenterPage() {
     loadData();
   }, [loadData, refreshTick]);
 
+  const closeTransferModal = useCallback(() => setModalTransferRec(null), []);
+  const closeProcurementDrawer = useCallback(() => setProcurementDrawerOpen(false), []);
+  const closeFacilityDrawer = useCallback(() => setSelectedFacilityId(null), []);
+
+  const transferModalRef = useFocusTrap<HTMLDivElement>(Boolean(modalTransferRec), closeTransferModal);
+  const procurementDrawerRef = useFocusTrap<HTMLDivElement>(procurementDrawerOpen, closeProcurementDrawer);
+  const facilityDrawerRef = useFocusTrap<HTMLDivElement>(Boolean(selectedFacilityId), closeFacilityDrawer);
+
+  const handleSelectFacility = useCallback((id: string) => {
+    setHighlightedRecId(null);
+    setSelectedFacilityId(id);
+  }, []);
+
   const filteredFacilities = useMemo(() => {
     if (!summary) return [];
-    const q = globalSearch.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return summary.facilities.filter((f) => {
       if (statusFilter !== 'ALL' && f.overall_risk !== statusFilter) return false;
       if (!q) return true;
@@ -81,7 +100,7 @@ export function CommandCenterPage() {
         (f.lowest_dos_medicine || '').toLowerCase().includes(q)
       );
     });
-  }, [summary, statusFilter, globalSearch]);
+  }, [summary, statusFilter, debouncedSearch]);
 
   const selectedFacility = useMemo(
     () => summary?.facilities.find((f) => f.id === selectedFacilityId) ?? null,
@@ -230,7 +249,10 @@ export function CommandCenterPage() {
 
   if (error || !summary) {
     return (
-      <div className="bg-[#111A30]/90 border border-red-500/40 rounded-2xl p-6 text-sm text-red-200">
+      <div
+        role="alert"
+        className="bg-[#111A30]/90 border border-red-500/40 rounded-2xl p-6 text-sm text-red-200"
+      >
         <div className="font-semibold text-white">Unable to load Command Center</div>
         <p className="mt-1 text-slate-300">{error}</p>
         <button
@@ -399,20 +421,26 @@ export function CommandCenterPage() {
 
       {/* Row 2: 3-Column Command Center Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.02fr)_minmax(0,1.26fr)_minmax(0,1.02fr)] gap-5 items-stretch">
-        {/* Left Panel: Predictive Stockout Forecast (Recharts) */}
-        <StockoutForecastChart
-          forecasts={forecasts}
-          onSelectFacility={(id) => setSelectedFacilityId(id)}
-        />
+        {/* Left Panel: Predictive Stockout Forecast (Lazy Recharts) */}
+        <Suspense
+          fallback={
+            <div className="h-[440px] bg-[#111A30]/80 border border-slate-700/50 rounded-2xl animate-pulse" />
+          }
+        >
+          <StockoutForecastChart
+            forecasts={forecasts}
+            onSelectFacility={handleSelectFacility}
+          />
+        </Suspense>
 
-        {/* Center Panel: Facility Inventory Overview (Dark Leaflet Map) */}
+        {/* Center Panel: Facility Inventory Overview (Lazy Dark Leaflet Map) */}
         <section className="bg-[#111A30]/80 backdrop-blur-md border border-slate-700/50 rounded-2xl p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
             <div>
               <h2 className="font-display text-sm font-semibold text-white">
                 Facility Inventory Overview
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-300">
                 Click any glowing node to inspect stock cover &amp; FEFO routes
               </p>
             </div>
@@ -426,11 +454,12 @@ export function CommandCenterPage() {
                 <button
                   key={st}
                   type="button"
+                  aria-pressed={statusFilter === st}
                   onClick={() => setStatusFilter(st)}
                   className={`px-2 py-1 text-[11px] font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     statusFilter === st
                       ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-white'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   {st === 'ALL'
@@ -448,17 +477,20 @@ export function CommandCenterPage() {
           </div>
 
           <div className="flex-1 min-h-[385px]">
-            <DistrictMap
-              facilities={filteredFacilities}
-              recommendations={summary.recommendations}
-              rejectedCandidates={summary.rejected_candidates}
-              selectedFacilityId={selectedFacilityId}
-              highlightedRecId={highlightedRecId}
-              onSelectFacility={(id) => {
-                setHighlightedRecId(null);
-                setSelectedFacilityId(id);
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="w-full h-full min-h-[380px] rounded-xl border border-slate-700/60 bg-[#090F20] animate-pulse" />
+              }
+            >
+              <DistrictMap
+                facilities={filteredFacilities}
+                recommendations={summary.recommendations}
+                rejectedCandidates={summary.rejected_candidates}
+                selectedFacilityId={selectedFacilityId}
+                highlightedRecId={highlightedRecId}
+                onSelectFacility={handleSelectFacility}
+              />
+            </Suspense>
           </div>
         </section>
 
@@ -715,7 +747,11 @@ export function CommandCenterPage() {
           aria-modal="true"
           aria-label="Approve Lateral Transfer Modal"
         >
-          <div className="w-full max-w-lg bg-[#0E172E] border border-slate-700/70 rounded-2xl shadow-2xl overflow-hidden">
+          <div
+            ref={transferModalRef}
+            tabIndex={-1}
+            className="w-full max-w-lg bg-[#0E172E] border border-slate-700/70 rounded-2xl shadow-2xl overflow-hidden focus:outline-none"
+          >
             <div className="px-6 py-4 border-b border-slate-700/60 flex items-center justify-between gap-3">
               <div>
                 <div className="text-[11px] font-semibold text-red-300">
@@ -727,11 +763,11 @@ export function CommandCenterPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setModalTransferRec(null)}
+                onClick={closeTransferModal}
                 aria-label="Close transfer approval modal"
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
@@ -810,10 +846,14 @@ export function CommandCenterPage() {
         >
           <div
             className="flex-1"
-            onClick={() => setProcurementDrawerOpen(false)}
+            onClick={closeProcurementDrawer}
             aria-hidden="true"
           />
-          <div className="w-full max-w-xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto flex flex-col shadow-2xl">
+          <div
+            ref={procurementDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto flex flex-col shadow-2xl focus:outline-none"
+          >
             <div className="sticky top-0 z-10 bg-[#0E172E]/95 backdrop-blur-md px-6 py-4 border-b border-slate-700/60 flex items-center justify-between gap-4">
               <div>
                 <div className="text-[11px] font-semibold text-indigo-300">
@@ -825,11 +865,11 @@ export function CommandCenterPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setProcurementDrawerOpen(false)}
+                onClick={closeProcurementDrawer}
                 aria-label="Close procurement drawer"
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
@@ -938,13 +978,17 @@ export function CommandCenterPage() {
         >
           <div
             className="flex-1"
-            onClick={() => setSelectedFacilityId(null)}
+            onClick={closeFacilityDrawer}
             aria-hidden="true"
           />
-          <div className="w-full max-w-2xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto flex flex-col shadow-2xl">
+          <div
+            ref={facilityDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-2xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto flex flex-col shadow-2xl focus:outline-none"
+          >
             <div className="sticky top-0 z-10 bg-[#0E172E]/95 backdrop-blur-md px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2 text-xs text-slate-400">
+                <div className="flex items-center gap-2 text-xs text-slate-300">
                   <span className="font-mono text-cyan-300">{selectedFacility.facility_code}</span>
                   <span aria-hidden="true">·</span>
                   <span>{selectedFacility.facility_type}</span>
@@ -954,15 +998,15 @@ export function CommandCenterPage() {
                 <h2 className="mt-1 font-display text-lg font-bold text-white">
                   {selectedFacility.facility_name}
                 </h2>
-                <p className="text-xs text-slate-400">{selectedFacility.address}</p>
+                <p className="text-xs text-slate-300">{selectedFacility.address}</p>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedFacilityId(null)}
+                onClick={closeFacilityDrawer}
                 aria-label="Close facility panel"
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
@@ -1124,13 +1168,16 @@ export function CommandCenterPage() {
                 </h3>
                 <div className="border border-slate-700/60 rounded-xl overflow-x-auto bg-[#111A30]/70">
                   <table className="w-full text-xs">
+                    <caption className="sr-only">
+                      Current stock levels, daily demand forecasts, days of stock cover, and risk status at {selectedFacility.facility_name}
+                    </caption>
                     <thead className="bg-[#0B132B] border-b border-slate-700/60 text-slate-300">
                       <tr>
-                        <th className="text-left font-medium px-3 py-2.5">Medicine</th>
-                        <th className="text-right font-medium px-3 py-2.5">Avail</th>
-                        <th className="text-right font-medium px-3 py-2.5">Demand/d</th>
-                        <th className="text-right font-medium px-3 py-2.5">DOS</th>
-                        <th className="text-left font-medium px-3 py-2.5">Risk</th>
+                        <th scope="col" className="text-left font-medium px-3 py-2.5">Medicine</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">Avail</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">Demand/d</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">DOS</th>
+                        <th scope="col" className="text-left font-medium px-3 py-2.5">Risk</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/80">

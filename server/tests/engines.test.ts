@@ -1,11 +1,14 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  DEFAULT_POLICY_SETTINGS,
-  initializeSchema,
-} from '../db/database';
-import { seedSuryanagarDistrict } from '../db/seed';
+import test from 'node:test';
+import type {
+  Facility,
+  InventoryBatch,
+  InventoryTransaction,
+  Medicine,
+} from '../../shared/types.ts';
+import { DEFAULT_POLICY_SETTINGS, initializeSchema } from '../db/database.ts';
+import { seedSuryanagarDistrict } from '../db/seed.ts';
 import {
   calculateBatchBreakdown,
   calculateDaysOfStock,
@@ -13,7 +16,8 @@ import {
   calculateWeightedDailyDemand,
   classifyRiskStatus,
   computeDistrictForecasts,
-} from '../engines/forecasting';
+} from '../engines/forecasting.ts';
+import { deterministicExtractInventory } from '../engines/ingestion.ts';
 import {
   calculateDonorSafeSurplus,
   calculateTransferQuantity,
@@ -23,9 +27,13 @@ import {
   haversineDistanceKm,
   runRedistributionOptimization,
   selectFefoEligibleBatches,
-} from '../engines/redistribution';
-import { deterministicExtractInventory } from '../engines/ingestion';
-import type { Facility, InventoryBatch, Medicine } from '../../shared/types';
+} from '../engines/redistribution.ts';
+import { TtlCache } from '../utils/cache.ts';
+import {
+  isSafeUploadFilename,
+  sanitizeRecord,
+  sanitizeString,
+} from '../utils/sanitize.ts';
 
 const REF_DATE = new Date('2026-12-08T12:00:00.000Z');
 
@@ -96,28 +104,92 @@ function makeBatch(overrides: Partial<InventoryBatch>): InventoryBatch {
   };
 }
 
-test('1. DOS calculation computes exact cover and safely handles zero demand without Infinity', () => {
+function loadSeededState(): {
+  facilities: Facility[];
+  medicines: Medicine[];
+  batches: InventoryBatch[];
+  txns: InventoryTransaction[];
+} {
+  const memDb = new DatabaseSync(':memory:');
+  initializeSchema(memDb);
+  seedSuryanagarDistrict(memDb, true);
+
+  const facilities = (memDb.prepare('SELECT * FROM facilities').all() as Record<string, unknown>[]).map(
+    (r) =>
+      ({
+        ...r,
+        has_cold_storage: Boolean(r.has_cold_storage),
+        has_refrigerated_storage: Boolean(r.has_refrigerated_storage),
+        metadata: JSON.parse(String(r.metadata)) as Record<string, unknown>,
+      }) as unknown as Facility
+  );
+
+  const medicines = (
+    memDb.prepare('SELECT * FROM medicine_catalog').all() as Record<string, unknown>[]
+  ).map(
+    (r) =>
+      ({
+        ...r,
+        cold_chain_required: Boolean(r.cold_chain_required),
+        metadata: JSON.parse(String(r.metadata)) as Record<string, unknown>,
+      }) as unknown as Medicine
+  );
+
+  const batches = (
+    memDb.prepare('SELECT * FROM inventory_batches').all() as Record<string, unknown>[]
+  ).map(
+    (r) =>
+      ({
+        ...r,
+        metadata: JSON.parse(String(r.metadata)) as Record<string, unknown>,
+      }) as unknown as InventoryBatch
+  );
+
+  const txns = (
+    memDb.prepare('SELECT * FROM inventory_transactions').all() as Record<string, unknown>[]
+  ).map(
+    (r) =>
+      ({
+        ...r,
+        metadata: JSON.parse(String(r.metadata)) as Record<string, unknown>,
+      }) as unknown as InventoryTransaction
+  );
+
+  return { facilities, medicines, batches, txns };
+}
+
+test('1. DOS calculation computes exact cover and safely handles zero/negative demand without Infinity', () => {
   assert.equal(calculateDaysOfStock(45, 15), 3.0);
   assert.equal(calculateDaysOfStock(0, 10), 0);
   assert.equal(calculateDaysOfStock(100, 0), null);
+  assert.equal(calculateDaysOfStock(100, -5), null);
+  assert.equal(calculateDaysOfStock(-10, 5), 0);
 });
 
-test('2. Weighted daily demand applies 0.60 * Avg7D + 0.40 * Avg30D', () => {
+test('2. Weighted daily demand applies 0.60 * Avg7D + 0.40 * Avg30D and clamps negative inputs', () => {
   const res = calculateWeightedDailyDemand(140, 300, 0.6, 0.4);
-  // Avg7D = 20, Avg30D = 10 -> 0.6*20 + 0.4*10 = 16
   assert.equal(res.average7d, 20);
   assert.equal(res.average30d, 10);
   assert.equal(res.weightedDailyDemand, 16);
+
+  const zeroRes = calculateWeightedDailyDemand(-10, -20, 0.6, 0.4);
+  assert.equal(zeroRes.weightedDailyDemand, 0);
 });
 
-test('3. Reorder point equals ceil(demand * (leadTime + safetyStock))', () => {
+test('3. Reorder point equals ceil(demand * (leadTime + safetyStock)) and guards invalid demand', () => {
   assert.equal(calculateReorderPoint(15, 9, 4), 195);
   assert.equal(calculateReorderPoint(0, 9, 4), 0);
+  assert.equal(calculateReorderPoint(-3, 9, 4), 0);
 });
 
 test('4. Available quantity excludes reserved, quarantined, and expired stock', () => {
   const active = calculateBatchBreakdown(
-    makeBatch({ quantity_on_hand: 100, quantity_reserved: 25, quantity_quarantined: 10, expiry_date: '2027-02-01' }),
+    makeBatch({
+      quantity_on_hand: 100,
+      quantity_reserved: 25,
+      quantity_quarantined: 10,
+      expiry_date: '2027-02-01',
+    }),
     REF_DATE
   );
   assert.equal(active.available, 65);
@@ -139,7 +211,6 @@ test('4. Available quantity excludes reserved, quarantined, and expired stock', 
 });
 
 test('5. Donor protection blocks transfer when stock is below protection horizon + safety stock', () => {
-  // Demand 12/day, 14d protection + 5d safety = 228 protected; 185 available -> 0 safe surplus
   const res = calculateDonorSafeSurplus(185, 12, 14, 5);
   assert.equal(res.protectedMinimum, 228);
   assert.equal(res.safeSurplus, 0);
@@ -150,8 +221,18 @@ test('5. Donor protection blocks transfer when stock is below protection horizon
 });
 
 test('6. FEFO prioritizes earliest-expiring eligible batch over later-expiring batch', () => {
-  const early = makeBatch({ id: 'b_early', batch_no: 'EARLY-35D', expiry_date: '2027-01-12', quantity_on_hand: 120 });
-  const late = makeBatch({ id: 'b_late', batch_no: 'LATE-200D', expiry_date: '2027-06-26', quantity_on_hand: 300 });
+  const early = makeBatch({
+    id: 'b_early',
+    batch_no: 'EARLY-35D',
+    expiry_date: '2027-01-12',
+    quantity_on_hand: 120,
+  });
+  const late = makeBatch({
+    id: 'b_late',
+    batch_no: 'LATE-200D',
+    expiry_date: '2027-06-26',
+    quantity_on_hand: 300,
+  });
   const { eligible } = selectFefoEligibleBatches({
     batches: [late, early],
     allocatedByBatch: new Map(),
@@ -165,18 +246,30 @@ test('6. FEFO prioritizes earliest-expiring eligible batch over later-expiring b
 });
 
 test('7. Recipient consumption-before-expiry rule excludes batches expiring inside transit + buffer window', () => {
-  const tooSoon = makeBatch({ id: 'b_soon', batch_no: 'EXP-5D', expiry_date: '2026-12-13', quantity_on_hand: 100 });
+  const tooSoon = makeBatch({
+    id: 'b_soon',
+    batch_no: 'EXP-5D',
+    expiry_date: '2026-12-13',
+    quantity_on_hand: 100,
+  });
+  const boundaryOk = makeBatch({
+    id: 'b_boundary',
+    batch_no: 'EXP-10D',
+    expiry_date: '2026-12-18',
+    quantity_on_hand: 100,
+  });
   const { eligible, rejectedForExpiry } = selectFefoEligibleBatches({
-    batches: [tooSoon],
+    batches: [tooSoon, boundaryOk],
     allocatedByBatch: new Map(),
     recipientDailyDemand: 10,
-    transitTimeHours: 2,
+    transitTimeHours: 24,
     expiryBufferDays: 7,
     referenceDate: REF_DATE,
   });
-  assert.equal(eligible.length, 0);
   assert.equal(rejectedForExpiry.length, 1);
   assert.equal(rejectedForExpiry[0].batchNo, 'EXP-5D');
+  assert.equal(eligible.length, 1);
+  assert.equal(eligible[0].batch.batch_no, 'EXP-10D');
 });
 
 test('8. Cold-chain hard constraint rejects transfer when recipient lacks verified cold storage', () => {
@@ -187,8 +280,17 @@ test('8. Cold-chain hard constraint rejects transfer when recipient lacks verifi
     minimum_temperature: 2,
     maximum_temperature: 8,
   });
-  const donor = makeFacility({ id: 'chc', has_cold_storage: true, cold_storage_verified_at: '2026-12-08T00:00:00.000Z' });
-  const recipientNoCold = makeFacility({ id: 'sc_dev', facility_name: 'SC Devgarh', has_cold_storage: false, cold_storage_verified_at: null });
+  const donor = makeFacility({
+    id: 'chc',
+    has_cold_storage: true,
+    cold_storage_verified_at: '2026-12-08T00:00:00.000Z',
+  });
+  const recipientNoCold = makeFacility({
+    id: 'sc_dev',
+    facility_name: 'SC Devgarh',
+    has_cold_storage: false,
+    cold_storage_verified_at: null,
+  });
 
   const check = checkColdChainEligibility(insulin, donor, recipientNoCold);
   assert.equal(check.valid, false);
@@ -250,6 +352,15 @@ test('10. Transfer quantity takes MIN of donor surplus, recipient deficit, batch
     }),
     65
   );
+  assert.equal(
+    calculateTransferQuantity({
+      donorSafeSurplus: 0,
+      recipientStockDeficit: 150,
+      eligibleBatchAvailable: 300,
+      recipientConsumableBeforeExpiry: 65,
+    }),
+    0
+  );
 });
 
 test('11. Stale inventory ALWAYS classifies as GREY and never GREEN', () => {
@@ -288,7 +399,6 @@ test('14. Deterministic Hinglish NLP parser handles high-confidence multi-item, 
     makeMedicine({ id: 'med_amox500', generic_name: 'Amoxicillin 500mg (Generic)', standard_unit: 'strip' }),
   ];
 
-  // Chip 1: High-confidence Hinglish
   const c1 = deterministicExtractInventory({
     rawText: 'Aaj 40 strips Paracetamol aur 15 ORS packets distribute hue',
     defaultFacilityId: 'fac_phc_rampur',
@@ -303,7 +413,6 @@ test('14. Deterministic Hinglish NLP parser handles high-confidence multi-item, 
   assert.equal(c1.items[1].quantity, 15);
   assert.equal(c1.requires_human_review, false);
 
-  // Chip 2: Receipt with batch
   const c2 = deterministicExtractInventory({
     rawText: 'Received 100 vials Insulin Glargine batch B2026-88A at PHC Rampur',
     defaultFacilityId: 'fac_phc_rampur',
@@ -316,7 +425,6 @@ test('14. Deterministic Hinglish NLP parser handles high-confidence multi-item, 
   assert.equal(c2.items[0].quantity, 100);
   assert.equal(c2.requires_human_review, false);
 
-  // Chip 3: Low-confidence ambiguous
   const c3 = deterministicExtractInventory({
     rawText: 'Kal lagbhag 20-25 patte dawai diye the shayad amox',
     defaultFacilityId: 'fac_phc_rampur',
@@ -327,37 +435,6 @@ test('14. Deterministic Hinglish NLP parser handles high-confidence multi-item, 
   assert.equal(c3.requires_human_review, true);
   assert.ok(c3.overall_confidence < 0.8, `Expected confidence < 0.80, got ${c3.overall_confidence}`);
 });
-
-function loadSeededState() {
-  const memDb = new DatabaseSync(':memory:');
-  initializeSchema(memDb);
-  seedSuryanagarDistrict(memDb, true);
-
-  const facilities = memDb.prepare('SELECT * FROM facilities').all().map((r: Record<string, unknown>) => ({
-    ...r,
-    has_cold_storage: Boolean(r.has_cold_storage),
-    has_refrigerated_storage: Boolean(r.has_refrigerated_storage),
-    metadata: JSON.parse(String(r.metadata)),
-  })) as Facility[];
-
-  const medicines = memDb.prepare('SELECT * FROM medicine_catalog').all().map((r: Record<string, unknown>) => ({
-    ...r,
-    cold_chain_required: Boolean(r.cold_chain_required),
-    metadata: JSON.parse(String(r.metadata)),
-  })) as Medicine[];
-
-  const batches = memDb.prepare('SELECT * FROM inventory_batches').all().map((r: Record<string, unknown>) => ({
-    ...r,
-    metadata: JSON.parse(String(r.metadata)),
-  })) as InventoryBatch[];
-
-  const txns = memDb.prepare('SELECT * FROM inventory_transactions').all().map((r: Record<string, unknown>) => ({
-    ...r,
-    metadata: JSON.parse(String(r.metadata)),
-  })) as any[];
-
-  return { facilities, medicines, batches, txns };
-}
 
 test('15. Scenarios A, B, C: FEFO ORS rescue, Donor Protection rejection, and Cold-Chain rejection', () => {
   const { facilities, medicines, batches, txns } = loadSeededState();
@@ -380,7 +457,6 @@ test('15. Scenarios A, B, C: FEFO ORS rescue, Donor Protection rejection, and Co
     scenario: baselineScenario,
   });
 
-  // Scenario A: FEFO ORS rescue
   const orsRescue = baseOpt.recommendations.find(
     (r) => r.destination_facility_id === 'fac_phc_rampur' && r.medicine_id === 'med_ors'
   );
@@ -389,7 +465,6 @@ test('15. Scenarios A, B, C: FEFO ORS rescue, Donor Protection rejection, and Co
   assert.equal(orsRescue.batch_no, 'ORS-2026-E1');
   assert.ok(orsRescue.expiry_wastage_saved_inr > 0);
 
-  // Scenario B: Donor Protection rejection for SC Bhojpur
   const donorProtected = baseOpt.rejectedCandidates.find(
     (r) =>
       r.recipient_facility_id === 'fac_phc_rampur' &&
@@ -398,7 +473,6 @@ test('15. Scenarios A, B, C: FEFO ORS rescue, Donor Protection rejection, and Co
   );
   assert.ok(donorProtected);
 
-  // Scenario C: Cold-Chain hard rejection for SC Devgarh Insulin
   const coldBlocked = baseOpt.rejectedCandidates.find(
     (r) =>
       r.recipient_facility_id === 'fac_sc_devgarh' &&
@@ -536,4 +610,64 @@ test('19. SQLite ledger enforces unique idempotency_key to prevent duplicate pos
   assert.throws(() => {
     stmt.run('txn_dup_2', 'idemp_unique_key_99', new Date().toISOString());
   }, /UNIQUE constraint failed/i);
+});
+
+test('20. sanitizeString strips XSS script/iframe tags, javascript URIs, and control bytes', () => {
+  const dirty = '<script>alert("xss")</script><iframe src="evil"></iframe>javascript:void(0)  ORS 10 packets\u0000';
+  const clean = sanitizeString(dirty);
+  assert.equal(clean.includes('<script>'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.equal(clean.toLowerCase().includes('javascript:'), false);
+  assert.equal(clean.includes('\u0000'), false);
+  assert.match(clean, /ORS 10 packets/);
+});
+
+test('21. sanitizeRecord strips prototype-pollution keys and sanitizes nested strings', () => {
+  const payload = JSON.parse(
+    '{"note":"<b>hello</b>","__proto__":{"polluted":true},"constructor":{"bad":1},"nested":["<script>x</script>ok"]}'
+  ) as Record<string, unknown>;
+  const cleaned = sanitizeRecord(payload);
+  assert.equal(cleaned.note, 'hello');
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned, 'constructor'), false);
+  assert.deepEqual(cleaned.nested, ['ok']);
+});
+
+test('22. isSafeUploadFilename blocks path traversal, slashes, and null bytes while permitting safe filenames', () => {
+  assert.equal(isSafeUploadFilename('register_page_01.jpg'), true);
+  assert.equal(isSafeUploadFilename('voice-note (2).webm'), true);
+  assert.equal(isSafeUploadFilename('../../etc/passwd.png'), false);
+  assert.equal(isSafeUploadFilename('folder/file.jpg'), false);
+  assert.equal(isSafeUploadFilename('folder\\file.jpg'), false);
+  assert.equal(isSafeUploadFilename('evil\u0000.png'), false);
+  assert.equal(isSafeUploadFilename(''), false);
+});
+
+test('23. TtlCache serves hits, expires entries after TTL, and clears on invalidate()', async () => {
+  const cache = new TtlCache(40);
+  let calls = 0;
+
+  const first = await cache.getOrSet('k1', () => {
+    calls++;
+    return { count: calls };
+  });
+  const second = await cache.getOrSet('k1', () => {
+    calls++;
+    return { count: calls };
+  });
+
+  assert.equal(first.count, 1);
+  assert.equal(second.count, 1);
+  assert.equal(cache.getStats().hits, 1);
+
+  cache.invalidate();
+  const third = await cache.getOrSet('k1', () => {
+    calls++;
+    return { count: calls };
+  });
+  assert.equal(third.count, 2);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const afterExpiry = cache.get<{ count: number }>('k1');
+  assert.equal(afterExpiry, undefined);
 });

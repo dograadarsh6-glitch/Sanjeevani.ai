@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import {
   Area,
   AreaChart,
@@ -23,7 +23,7 @@ const SERIES_COLORS = [
   { key: 's2', stroke: '#06B6D4', gradId: 'afGradCyan', labelText: 'text-cyan-300' },
 ];
 
-export function StockoutForecastChart({
+export const StockoutForecastChart = memo(function StockoutForecastChart({
   forecasts,
   onSelectFacility,
 }: StockoutForecastChartProps) {
@@ -152,9 +152,17 @@ export function StockoutForecastChart({
       </div>
 
       {/* Glowing Dark Spline / Area Chart */}
-      <div className="relative h-[230px] w-full mt-4">
+      <div
+        role="img"
+        aria-label={
+          leadItem
+            ? `Predictive stockout depletion chart tracking ${trackedSeries.length} medicines over 14 days. Most urgent: ${leadItem.medicine_name} at ${leadItem.facility_name} with ${leadItem.days_of_stock} days of stock remaining.`
+            : 'Predictive stockout depletion chart showing no active depletion risks.'
+        }
+        className="relative h-[230px] w-full mt-4"
+      >
         {trackedSeries.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-xs text-slate-400">
+          <div className="h-full flex items-center justify-center text-xs text-slate-300">
             No active stock depletion risks detected.
           </div>
         ) : (
@@ -286,4 +294,4 @@ export function StockoutForecastChart({
       </div>
     </section>
   );
-}
+});

@@ -19,6 +19,7 @@ import type {
   VedTier,
 } from '../../shared/types';
 import { useAppContext } from '../context/AppContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { apiFetch, formatDate, formatINR } from '../lib/api';
 import { RiskStatusLabel, VedLabel } from '../components/StatusIndicator';
 
@@ -36,7 +37,7 @@ interface DemandSeriesResponse {
 }
 
 export function InventoryForecastsPage() {
-  const { role, actor, globalSearch, refreshTick, notify } = useAppContext();
+  const { role, actor, debouncedSearch, refreshTick, notify } = useAppContext();
   const [tab, setTab] = useState<'inventory' | 'catalogue'>('inventory');
   const [forecasts, setForecasts] = useState<ForecastItem[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
@@ -51,6 +52,9 @@ export function InventoryForecastsPage() {
   const [selectedItem, setSelectedItem] = useState<ForecastItem | null>(null);
   const [seriesData, setSeriesData] = useState<DemandSeriesResponse | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
+
+  const closeDetailDrawer = useCallback(() => setSelectedItem(null), []);
+  const detailDrawerRef = useFocusTrap<HTMLDivElement>(Boolean(selectedItem), closeDetailDrawer);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -91,7 +95,7 @@ export function InventoryForecastsPage() {
   };
 
   const filteredForecasts = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return forecasts
       .filter((f) => {
         if (facilityFilter !== 'ALL' && f.facility_id !== facilityFilter) return false;
@@ -112,7 +116,7 @@ export function InventoryForecastsPage() {
         }
         return (a.days_of_stock ?? 999) - (b.days_of_stock ?? 999);
       });
-  }, [forecasts, facilityFilter, riskFilter, vedFilter, globalSearch]);
+  }, [forecasts, facilityFilter, riskFilter, vedFilter, debouncedSearch]);
 
   const selectedMedicineRecord = useMemo(
     () => (selectedItem ? medicines.find((m) => m.id === selectedItem.medicine_id) ?? null : null),
@@ -211,30 +215,33 @@ export function InventoryForecastsPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">
+                Facility inventory stock levels, 7-day and 30-day consumption averages, daily demand forecasts, days of stock, and risk status
+              </caption>
               <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                 <tr>
-                  <th className="text-left font-medium px-4 py-3">Facility</th>
-                  <th className="text-left font-medium px-4 py-3">Medicine</th>
-                  <th className="text-left font-medium px-4 py-3">VED</th>
-                  <th className="text-right font-medium px-4 py-3">Available</th>
-                  <th className="text-right font-medium px-4 py-3">Reserved</th>
-                  <th className="text-right font-medium px-4 py-3">7d / 30d Avg</th>
-                  <th className="text-right font-medium px-4 py-3">Forecast/d</th>
-                  <th className="text-right font-medium px-4 py-3">DOS</th>
-                  <th className="text-right font-medium px-4 py-3">Reorder Pt</th>
-                  <th className="text-left font-medium px-4 py-3">Risk Status</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Facility</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Medicine</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">VED</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Available</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Reserved</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">7d / 30d Avg</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Forecast/d</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">DOS</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Reorder Pt</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Risk Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
                 {loading ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={10} className="px-4 py-8 text-center text-slate-300">
                       Computing district demand forecasts from ledger...
                     </td>
                   </tr>
                 ) : filteredForecasts.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={10} className="px-4 py-8 text-center text-slate-300">
                       No inventory rows match the active filters.
                     </td>
                   </tr>
@@ -242,7 +249,15 @@ export function InventoryForecastsPage() {
                   filteredForecasts.map((row) => (
                     <tr
                       key={`${row.facility_id}-${row.medicine_id}`}
+                      tabIndex={0}
                       onClick={() => openDetailDrawer(row)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openDetailDrawer(row);
+                        }
+                      }}
+                      aria-label={`Inspect demand forecast for ${row.medicine_name} at ${row.facility_name}`}
                       className="hover:bg-slate-800/50 cursor-pointer transition-colors"
                     >
                       <td className="px-4 py-3">
@@ -301,15 +316,18 @@ export function InventoryForecastsPage() {
         <section className="bg-[#111A30]/80 backdrop-blur-md border border-slate-700/50 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">
+                District essential medicine catalog with VED tiers, storage requirements, and substitution groups
+              </caption>
               <thead className="bg-[#0B132B]/90 border-b border-slate-700/60 text-slate-300">
                 <tr>
-                  <th className="text-left font-medium px-4 py-3">Code</th>
-                  <th className="text-left font-medium px-4 py-3">Medicine &amp; Salt</th>
-                  <th className="text-left font-medium px-4 py-3">Form / Route</th>
-                  <th className="text-left font-medium px-4 py-3">VED</th>
-                  <th className="text-right font-medium px-4 py-3">Unit Cost</th>
-                  <th className="text-left font-medium px-4 py-3">Storage / Cold-Chain</th>
-                  <th className="text-left font-medium px-4 py-3">Substitution Group</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Code</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Medicine &amp; Salt</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Form / Route</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">VED</th>
+                  <th scope="col" className="text-right font-medium px-4 py-3">Unit Cost</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Storage / Cold-Chain</th>
+                  <th scope="col" className="text-left font-medium px-4 py-3">Substitution Group</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -367,11 +385,15 @@ export function InventoryForecastsPage() {
           aria-modal="true"
           aria-label={`${selectedItem.medicine_name} Forecast Detail`}
         >
-          <div className="flex-1" onClick={() => setSelectedItem(null)} aria-hidden="true" />
-          <div className="w-full max-w-2xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto shadow-2xl">
+          <div className="flex-1" onClick={closeDetailDrawer} aria-hidden="true" />
+          <div
+            ref={detailDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-2xl bg-[#0E172E] border-l border-slate-700/70 h-full overflow-y-auto shadow-2xl focus:outline-none"
+          >
             <div className="sticky top-0 z-10 bg-[#0E172E]/95 backdrop-blur-md px-6 py-4 border-b border-slate-700/60 flex items-start justify-between gap-4">
               <div>
-                <div className="flex items-center gap-2 text-xs text-slate-400">
+                <div className="flex items-center gap-2 text-xs text-slate-300">
                   <span className="text-slate-200 font-medium">{selectedItem.facility_name}</span>
                   <span aria-hidden="true">·</span>
                   <VedLabel tier={selectedItem.ved_tier} />
@@ -381,15 +403,15 @@ export function InventoryForecastsPage() {
                 <h2 className="mt-1 font-display text-lg font-bold text-white">
                   {selectedItem.medicine_name}
                 </h2>
-                <p className="text-xs text-slate-400">{selectedItem.generic_salt}</p>
+                <p className="text-xs text-slate-300">{selectedItem.generic_salt}</p>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedItem(null)}
+                onClick={closeDetailDrawer}
                 aria-label="Close forecast detail drawer"
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
@@ -445,9 +467,13 @@ export function InventoryForecastsPage() {
                   Solid electric blue line shows actual daily DISPENSE ledger volume; dashed cyan line shows projected daily demand with confidence band.
                 </p>
 
-                <div className="h-64 w-full border border-slate-700/60 rounded-xl p-3 bg-[#080E1E]/90">
+                <div
+                  role="img"
+                  aria-label={`Demand chart for ${selectedItem.medicine_name} at ${selectedItem.facility_name}: projected daily demand ${selectedItem.forecast_daily_demand} ${selectedItem.standard_unit}s with ${selectedItem.days_of_stock ?? 'unknown'} days of stock remaining`}
+                  className="h-64 w-full border border-slate-700/60 rounded-xl p-3 bg-[#080E1E]/90"
+                >
                   {loadingSeries || !seriesData ? (
-                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    <div className="h-full flex items-center justify-center text-xs text-slate-300">
                       Loading forecast time series...
                     </div>
                   ) : (
@@ -509,14 +535,17 @@ export function InventoryForecastsPage() {
                 </h3>
                 <div className="border border-slate-700/60 rounded-xl overflow-x-auto bg-[#111A30]/70">
                   <table className="w-full text-xs">
+                    <caption className="sr-only">
+                      FEFO batch breakdown for {selectedItem.medicine_name} at {selectedItem.facility_name}
+                    </caption>
                     <thead className="bg-[#0B132B] border-b border-slate-700/60 text-slate-300">
                       <tr>
-                        <th className="text-left font-medium px-3 py-2.5">Batch No</th>
-                        <th className="text-left font-medium px-3 py-2.5">Expiry Date</th>
-                        <th className="text-right font-medium px-3 py-2.5">On Hand</th>
-                        <th className="text-right font-medium px-3 py-2.5">Reserved</th>
-                        <th className="text-right font-medium px-3 py-2.5">Quarantined</th>
-                        <th className="text-left font-medium px-3 py-2.5">Status</th>
+                        <th scope="col" className="text-left font-medium px-3 py-2.5">Batch No</th>
+                        <th scope="col" className="text-left font-medium px-3 py-2.5">Expiry Date</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">On Hand</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">Reserved</th>
+                        <th scope="col" className="text-right font-medium px-3 py-2.5">Quarantined</th>
+                        <th scope="col" className="text-left font-medium px-3 py-2.5">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/80">

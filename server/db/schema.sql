@@ -194,14 +194,16 @@ CREATE TABLE IF NOT EXISTS policy_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Core operational indexes
+-- Core operational & composite hot-path indexes
 CREATE INDEX IF NOT EXISTS idx_batches_facility_medicine ON inventory_batches (facility_id, medicine_id);
+CREATE INDEX IF NOT EXISTS idx_batches_medicine_expiry ON inventory_batches (medicine_id, expiry_date);
 CREATE INDEX IF NOT EXISTS idx_batches_expiry_date ON inventory_batches (expiry_date);
 CREATE INDEX IF NOT EXISTS idx_transactions_facility_medicine ON inventory_transactions (facility_id, medicine_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_facility_timestamp ON inventory_transactions (facility_id, transaction_timestamp);
 CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON inventory_transactions (transaction_timestamp);
 CREATE INDEX IF NOT EXISTS idx_forecasts_date ON demand_forecasts (forecast_date);
 CREATE INDEX IF NOT EXISTS idx_forecasts_facility_medicine ON demand_forecasts (facility_id, medicine_id);
-CREATE INDEX IF NOT EXISTS idx_transfers_status ON transfer_orders (status);
+CREATE INDEX IF NOT EXISTS idx_transfers_status_proposed ON transfer_orders (status, proposed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders (status);
 CREATE INDEX IF NOT EXISTS idx_submissions_status ON data_submissions (verification_status);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs (timestamp DESC);

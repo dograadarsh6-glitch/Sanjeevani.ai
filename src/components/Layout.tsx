@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   ArrowLeftRight,
@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { DEMO_ROLES } from '../lib/api';
 import type { UserRole } from '../../shared/types';
 
@@ -48,6 +49,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   } = useAppContext();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+  const mobileDrawerRef = useFocusTrap<HTMLElement>(mobileNavOpen, closeMobileNav);
 
   const pageTitle = ROUTE_TITLES[location.pathname] || 'Sanjeevani.ai';
 
@@ -62,7 +65,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="space-y-1.5">
         <label
           htmlFor={`${idPrefix}-role-select`}
-          className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400"
+          className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300"
         >
           <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
           <span>Active Governance Role</span>
@@ -72,7 +75,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           value={role}
           onChange={(e) => setRole(e.target.value as UserRole)}
           title="Demo Role-Switcher (convenience selector for evaluating RBAC)"
-          className="w-full text-xs font-medium text-slate-100 bg-[#111A30] border border-slate-700/70 rounded-xl px-3 py-2 focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/40 cursor-pointer"
+          className="w-full text-xs font-medium text-slate-100 bg-[#111A30] border border-slate-700/70 rounded-xl px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer"
         >
           {DEMO_ROLES.map((r) => (
             <option key={r.role} value={r.role}>
@@ -87,8 +90,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
         type="button"
         onClick={resetDemo}
         disabled={resetting}
-        aria-label="Reset Demo"
-        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#111A30]/90 hover:bg-slate-800 border border-slate-700/60 hover:border-slate-600 rounded-xl disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+        aria-label="Reset Demo Dataset"
+        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#111A30]/90 hover:bg-slate-800 border border-slate-700/60 hover:border-slate-600 rounded-xl disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
       >
         <RotateCcw className={`w-3.5 h-3.5 text-cyan-400 ${resetting ? 'animate-spin' : ''}`} aria-hidden="true" />
         <span>{resetting ? 'Resetting Dataset...' : 'Reset Demo'}</span>
@@ -98,6 +101,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-[#080E1E] text-slate-100 relative overflow-x-clip">
+      {/* WCAG 2.1 AA Skip Navigation Link */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-cyan-400 focus:text-slate-950 focus:text-xs focus:font-bold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Subtle Ambient Midnight Blue / Indigo Radial Glows */}
       <div
         className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
@@ -109,7 +120,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Desktop Fixed Dark Command Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-[260px] shrink-0 bg-[#0B132B]/95 backdrop-blur-xl text-slate-200 border-r border-slate-800/80 sticky top-0 h-screen z-30">
+      <aside
+        aria-label="Primary application sidebar"
+        className="hidden lg:flex lg:flex-col w-[260px] shrink-0 bg-[#0B132B]/95 backdrop-blur-xl text-slate-200 border-r border-slate-800/80 sticky top-0 h-screen z-30"
+      >
         {/* Brand Header */}
         <div className="px-5 py-5 border-b border-slate-800/80">
           <div className="flex items-center gap-3">
@@ -123,7 +137,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <div className="font-display text-lg font-bold tracking-tight text-white leading-tight whitespace-nowrap">
                 Sanjeevani.ai
               </div>
-              <div className="text-[11px] text-slate-400 tracking-wide whitespace-nowrap mt-0.5">
+              <div className="text-[11px] text-slate-300 tracking-wide whitespace-nowrap mt-0.5">
                 Predict • Balance • Prevent
               </div>
             </div>
@@ -140,7 +154,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 to={item.to}
                 end={item.to === '/'}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 whitespace-nowrap ${
+                  `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                     isActive
                       ? 'bg-gradient-to-r from-blue-600/80 to-blue-500/40 border border-blue-400/30 text-white shadow-[0_0_22px_-6px_rgba(59,130,246,0.65)]'
                       : 'text-slate-300 border border-transparent hover:bg-slate-800/60 hover:text-white'
@@ -163,10 +177,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-[#040814]/75 backdrop-blur-xs"
-            onClick={() => setMobileNavOpen(false)}
+            onClick={closeMobileNav}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-[#0B132B] text-slate-200 border-r border-slate-800 flex flex-col">
+          <aside
+            ref={mobileDrawerRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation menu"
+            className="relative z-10 w-72 max-w-[85vw] bg-[#0B132B] text-slate-200 border-r border-slate-800 flex flex-col"
+          >
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <img
@@ -179,16 +200,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   <div className="font-display text-base font-bold text-white leading-tight">
                     Sanjeevani.ai
                   </div>
-                  <div className="text-[10px] text-slate-400">Predict • Balance • Prevent</div>
+                  <div className="text-[10px] text-slate-300">Predict • Balance • Prevent</div>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setMobileNavOpen(false)}
+                onClick={closeMobileNav}
                 aria-label="Close navigation menu"
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto" aria-label="Mobile navigation">
@@ -199,9 +220,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     key={item.to}
                     to={item.to}
                     end={item.to === '/'}
-                    onClick={() => setMobileNavOpen(false)}
+                    onClick={closeMobileNav}
                     className={({ isActive }) =>
-                      `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium ${
+                      `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                         isActive
                           ? 'bg-gradient-to-r from-blue-600/80 to-blue-500/40 border border-blue-400/30 text-white'
                           : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
@@ -228,13 +249,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-1 text-slate-300 hover:text-white hover:bg-slate-800/70 rounded-lg shrink-0 cursor-pointer"
+              aria-expanded={mobileNavOpen}
+              className="lg:hidden p-2 -ml-1 text-slate-300 hover:text-white hover:bg-slate-800/70 rounded-lg shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">Suryanagar</span>
-              <span className="hidden sm:inline text-slate-600" aria-hidden="true">/</span>
+              <span className="hidden sm:inline text-slate-300 whitespace-nowrap">Suryanagar</span>
+              <span className="hidden sm:inline text-slate-400" aria-hidden="true">/</span>
               <h1 className="font-display font-semibold text-white truncate whitespace-nowrap text-sm">
                 {pageTitle}
               </h1>
@@ -248,7 +270,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             {/* Search input */}
             <div className="relative hidden md:block w-60 xl:w-72">
               <Search
-                className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3.5 h-3.5 text-slate-300 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -256,8 +278,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder="Filter facility or medicine..."
-                aria-label="Filter facility or medicine"
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#111A30]/90 border border-slate-700/60 rounded-xl text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/40"
+                aria-label="Filter facilities or medicines across the active view"
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#111A30]/90 border border-slate-700/60 rounded-xl text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               />
             </div>
 
@@ -270,8 +292,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={resetDemo}
                 disabled={resetting}
-                aria-label="Reset Demo Mobile"
-                className="p-2 text-slate-300 hover:text-white bg-[#111A30] border border-slate-700/60 rounded-lg cursor-pointer"
+                aria-label="Reset Demo Dataset"
+                className="p-2 text-slate-300 hover:text-white bg-[#111A30] border border-slate-700/60 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 <RotateCcw className={`w-3.5 h-3.5 ${resetting ? 'animate-spin' : ''}`} aria-hidden="true" />
               </button>
@@ -279,16 +301,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Action feedback toast */}
+        {/* Action feedback toast (accessible live region) */}
         {toast && (
           <div
-            role="status"
+            role={toast.tone === 'error' ? 'alert' : 'status'}
+            aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
             className={`px-4 lg:px-6 py-2.5 text-xs font-medium flex items-center justify-between gap-4 border-b backdrop-blur-md ${
               toast.tone === 'error'
-                ? 'bg-red-950/80 text-red-200 border-red-500/30'
+                ? 'bg-red-950/85 text-red-100 border-red-500/40'
                 : toast.tone === 'success'
-                  ? 'bg-emerald-950/80 text-emerald-200 border-emerald-500/30'
-                  : 'bg-blue-950/80 text-blue-200 border-blue-500/30'
+                  ? 'bg-emerald-950/85 text-emerald-100 border-emerald-500/40'
+                  : 'bg-blue-950/85 text-blue-100 border-blue-500/40'
             }`}
           >
             <span>{toast.text}</span>
@@ -296,15 +319,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={clearToast}
               aria-label="Dismiss notification"
-              className="text-current opacity-75 hover:opacity-100 p-0.5 cursor-pointer"
+              className="text-current opacity-80 hover:opacity-100 p-0.5 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         )}
 
         {/* Viewport content */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1640px] w-full mx-auto">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 p-4 lg:p-6 max-w-[1640px] w-full mx-auto focus:outline-none"
+        >
           {children}
         </main>
       </div>

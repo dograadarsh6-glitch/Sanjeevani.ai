@@ -1,28 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { PolicySettings } from '../../shared/types.ts';
+import { DEFAULT_POLICY_SETTINGS } from '../../src/shared/constants.ts';
 
-export const DEFAULT_POLICY_SETTINGS: PolicySettings = {
-  weight7d: 0.6,
-  weight30d: 0.4,
-  warningHorizonDays: 10,
-  donorProtectionHorizonDays: 14,
-  donorSafetyStockDays: 5,
-  recipientSafetyStockDays: 4,
-  defaultReplenishmentLeadDays: 9,
-  maxRedistributionRadiusKm: 25,
-  expiryBufferDays: 7,
-  freshnessThresholdHours: 48,
-  aiConfidenceThreshold: 0.8,
-  rainfallMultiplierModerate: 1.25,
-  rainfallMultiplierHeavy: 1.6,
-  rainfallMultiplierExtreme: 2.0,
-  outbreakMultiplierLow: 1.25,
-  outbreakMultiplierMedium: 1.55,
-  outbreakMultiplierHigh: 2.1,
-  aqiRespiratoryMultiplier: 1.45,
-};
+export { DEFAULT_POLICY_SETTINGS };
 
 let dbInstance: DatabaseSync | null = null;
 let activeDbPath = '';
@@ -37,21 +18,50 @@ export function getDatabasePath(): string {
   return resolved;
 }
 
+/**
+ * Lazily opens and initializes the local SQLite database with production performance pragmas.
+ */
 export function getDb(): DatabaseSync {
-  if (dbInstance) {
+  const dbPath = getDatabasePath();
+  if (dbInstance && activeDbPath === dbPath) {
     return dbInstance;
   }
 
-  const dbPath = getDatabasePath();
+  if (dbInstance && activeDbPath !== dbPath) {
+    try {
+      dbInstance.close();
+    } catch {
+      // Ignore close errors when switching test DB paths
+    }
+    dbInstance = null;
+  }
+
   activeDbPath = dbPath;
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  if (dbPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
 
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA cache_size = -64000;');
   db.exec('PRAGMA foreign_keys = ON;');
   initializeSchema(db);
   dbInstance = db;
   return db;
+}
+
+/** Closes the cached database handle (used by isolated integration test suites). */
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // Ignore close error if already closed
+    }
+    dbInstance = null;
+    activeDbPath = '';
+  }
 }
 
 export function getPersistenceModeLabel(): string {
@@ -246,10 +256,13 @@ export function initializeSchema(db: DatabaseSync): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_batches_facility_medicine ON inventory_batches (facility_id, medicine_id);
+    CREATE INDEX IF NOT EXISTS idx_batches_medicine_expiry ON inventory_batches (medicine_id, expiry_date);
     CREATE INDEX IF NOT EXISTS idx_batches_expiry_date ON inventory_batches (expiry_date);
     CREATE INDEX IF NOT EXISTS idx_transactions_facility_medicine ON inventory_transactions (facility_id, medicine_id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_facility_timestamp ON inventory_transactions (facility_id, transaction_timestamp);
     CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON inventory_transactions (transaction_timestamp);
     CREATE INDEX IF NOT EXISTS idx_forecasts_date ON demand_forecasts (forecast_date);
+    CREATE INDEX IF NOT EXISTS idx_transfers_status_proposed ON transfer_orders (status, proposed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_transfers_status ON transfer_orders (status);
     CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders (status);
     CREATE INDEX IF NOT EXISTS idx_submissions_status ON data_submissions (verification_status);

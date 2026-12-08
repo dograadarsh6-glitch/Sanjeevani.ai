@@ -5,6 +5,7 @@ import type {
   Medicine,
   TransactionType,
 } from '../../shared/types.ts';
+import { ValidationError } from '../utils/errors.ts';
 
 export interface ExtractionResult {
   parser_engine: 'GEMINI_AI' | 'DETERMINISTIC_FALLBACK' | 'MANUAL_ENTRY';
@@ -68,13 +69,13 @@ function detectLanguage(text: string): string {
 
 function matchMedicineFromText(
   fragment: string,
-  medicines: Medicine[]
+  medicineMap: Map<string, Medicine>
 ): { medicine: Medicine | null; confidence: number; raw: string } {
   const lower = fragment.toLowerCase();
   for (const entry of MEDICINE_ALIASES) {
     for (const kw of entry.keywords) {
       if (lower.includes(kw)) {
-        const med = medicines.find((m) => m.id === entry.medicineId) ?? null;
+        const med = medicineMap.get(entry.medicineId) ?? null;
         if (med) {
           const isAbbrev = kw.length <= 4 && kw !== 'ors';
           return {
@@ -92,6 +93,7 @@ function matchMedicineFromText(
 function matchFacilityFromText(
   text: string,
   facilities: Facility[],
+  facilityMap: Map<string, Facility>,
   defaultFacilityId: string
 ): { facility: Facility | null; mentioned: string | null; confidence: number } {
   const lower = text.toLowerCase();
@@ -102,7 +104,7 @@ function matchFacilityFromText(
       return { facility: f, mentioned: f.facility_name, confidence: 0.96 };
     }
   }
-  const fallback = facilities.find((f) => f.id === defaultFacilityId) ?? null;
+  const fallback = facilityMap.get(defaultFacilityId) ?? null;
   return { facility: fallback, mentioned: fallback?.facility_name ?? null, confidence: 0.85 };
 }
 
@@ -126,6 +128,10 @@ function detectAction(text: string): { action: TransactionType; confidence: numb
   return { action: 'DISPENSE', confidence: 0.65 };
 }
 
+/**
+ * Deterministic Hinglish/Hindi/English NLP fallback extractor.
+ * Never mutates inventory directly; flags items below `confidenceThreshold` for human review.
+ */
 export function deterministicExtractInventory(params: {
   rawText: string;
   defaultFacilityId: string;
@@ -138,7 +144,9 @@ export function deterministicExtractInventory(params: {
   const cleaned = rawText.trim();
   const language = detectLanguage(cleaned);
   const { action, confidence: actionConf } = detectAction(cleaned);
-  const facMatch = matchFacilityFromText(cleaned, facilities, defaultFacilityId);
+  const medicineMap = new Map(medicines.map((m) => [m.id, m]));
+  const facilityMap = new Map(facilities.map((f) => [f.id, f]));
+  const facMatch = matchFacilityFromText(cleaned, facilities, facilityMap, defaultFacilityId);
 
   const hasUncertainty = /\b(lagbhag|approx|around|shayad|maybe|probably|roughly)\b/i.test(cleaned);
   const batchMatch = cleaned.match(/\bbatch\s*(?:no\.?|#|:)?\s*([A-Z0-9-]{4,20})/i);
@@ -153,7 +161,7 @@ export function deterministicExtractInventory(params: {
   const items: ExtractedLineItem[] = [];
 
   for (const clause of clauses) {
-    const medMatch = matchMedicineFromText(clause, medicines);
+    const medMatch = matchMedicineFromText(clause, medicineMap);
 
     // Check for ambiguous range like "20-25"
     const rangeMatch = clause.match(/\b(\d+)\s*[-–to]+\s*(\d+)\b/i);
@@ -311,7 +319,7 @@ export async function extractInventoryWithAI(params: {
   // If no Gemini key is configured:
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     if (media && !rawText.trim()) {
-      throw new Error(
+      throw new ValidationError(
         'Multimodal photo/audio OCR requires GEMINI_API_KEY on the server. Add a text description or use the Manual Entry fallback.'
       );
     }

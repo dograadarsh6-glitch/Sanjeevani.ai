@@ -78,6 +78,8 @@ export function SmartIngestionPage() {
   // Editable review overrides per submission
   const [reviewEdits, setReviewEdits] = useState<Record<string, ExtractedLineItem[]>>({});
   const [busySubId, setBusySubId] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [manualQtyError, setManualQtyError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -166,9 +168,11 @@ export function SmartIngestionPage() {
   const submitChatText = async (textOverride?: string) => {
     const text = (textOverride ?? messageText).trim();
     if (!text && !attachedFile) {
+      setChatError('Enter a field update message or attach a register photo/audio note.');
       notify('Enter a field update message or attach a register photo/audio note.', 'error');
       return;
     }
+    setChatError(null);
 
     const facName = selectedFacility?.facility_name || 'PHC Rampur';
     const capturedAt = new Date().toISOString();
@@ -269,9 +273,11 @@ export function SmartIngestionPage() {
     e.preventDefault();
     const qtyNum = parseInt(manualQty, 10);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setManualQtyError('Enter a valid positive whole number greater than 0.');
       notify('Enter a valid positive quantity.', 'error');
       return;
     }
+    setManualQtyError(null);
     const med = medicines.find((m) => m.id === manualMedId);
     if (!med) return;
 
@@ -559,10 +565,20 @@ export function SmartIngestionPage() {
                   id="field-message-input"
                   rows={2}
                   value={messageText}
-                  onChange={(e) => setMessageText(e.target.value)}
+                  onChange={(e) => {
+                    setMessageText(e.target.value);
+                    if (chatError) setChatError(null);
+                  }}
+                  aria-invalid={Boolean(chatError)}
+                  aria-describedby={chatError ? 'field-message-error' : undefined}
                   placeholder="e.g. Aaj 40 strips Paracetamol aur 15 ORS packets distribute hue"
-                  className="w-full px-3.5 py-2.5 text-xs bg-[#080E1E] border border-slate-700/70 rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500/70 resize-none"
+                  className="w-full px-3.5 py-2.5 text-xs bg-[#080E1E] border border-slate-700/70 rounded-xl text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500/70 resize-none"
                 />
+                {chatError && (
+                  <p id="field-message-error" role="alert" className="text-[11px] font-medium text-red-300">
+                    {chatError}
+                  </p>
+                )}
 
                 {attachedFile && (
                   <div className="text-xs bg-[#0B132B] border border-slate-700 rounded-lg px-3 py-2 flex items-center justify-between">
@@ -582,14 +598,16 @@ export function SmartIngestionPage() {
                     <input
                       ref={photoInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png"
+                      aria-label="Upload register photo (JPEG or PNG)"
                       className="hidden"
                       onChange={(e) => setAttachedFile(e.target.files?.[0] ?? null)}
                     />
                     <input
                       ref={audioInputRef}
                       type="file"
-                      accept="audio/*"
+                      accept="audio/mpeg,audio/wav,audio/webm"
+                      aria-label="Upload voice note audio (MP3, WAV, or WebM)"
                       className="hidden"
                       onChange={(e) => setAttachedFile(e.target.files?.[0] ?? null)}
                     />
@@ -669,9 +687,19 @@ export function SmartIngestionPage() {
                     type="number"
                     min={1}
                     value={manualQty}
-                    onChange={(e) => setManualQty(e.target.value)}
+                    onChange={(e) => {
+                      setManualQty(e.target.value);
+                      if (manualQtyError) setManualQtyError(null);
+                    }}
+                    aria-invalid={Boolean(manualQtyError)}
+                    aria-describedby={manualQtyError ? 'manual-qty-error' : undefined}
                     className="w-full px-3 py-2 border border-slate-700/70 rounded-xl bg-[#080E1E] text-slate-100 font-mono focus:outline-none focus:border-blue-500/70"
                   />
+                  {manualQtyError && (
+                    <p id="manual-qty-error" role="alert" className="mt-1 text-[11px] font-medium text-red-300">
+                      {manualQtyError}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -685,7 +713,7 @@ export function SmartIngestionPage() {
                   value={manualBatch}
                   onChange={(e) => setManualBatch(e.target.value)}
                   placeholder="e.g. B2026-901A"
-                  className="w-full px-3 py-2 border border-slate-700/70 rounded-xl bg-[#080E1E] text-slate-100 placeholder:text-slate-500 font-mono focus:outline-none focus:border-blue-500/70"
+                  className="w-full px-3 py-2 border border-slate-700/70 rounded-xl bg-[#080E1E] text-slate-100 placeholder:text-slate-400 font-mono focus:outline-none focus:border-blue-500/70"
                 />
               </div>
 
@@ -714,7 +742,10 @@ export function SmartIngestionPage() {
             </div>
           </div>
 
-          <div className="divide-y divide-slate-800/80 max-h-[740px] overflow-y-auto">
+          <div
+            aria-live="polite"
+            className="divide-y divide-slate-800/80 max-h-[740px] overflow-y-auto"
+          >
             {submissions.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
                 No field submissions yet. Click one of the 1-click Hinglish/English chips on the left to test extraction.

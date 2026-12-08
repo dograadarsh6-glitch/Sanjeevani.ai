@@ -1,7 +1,8 @@
+import { memo } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, ShieldAlert } from 'lucide-react';
 import type { RiskStatus, VedTier } from '../../shared/types';
 
-export function RiskStatusLabel({
+export const RiskStatusLabel = memo(function RiskStatusLabel({
   status,
   compact = false,
 }: {
@@ -33,7 +34,7 @@ export function RiskStatusLabel({
     GREY: {
       label: compact ? 'Stale' : 'Stale Data',
       pillClass:
-        'bg-slate-500/20 text-slate-300 border border-slate-500/35',
+        'bg-slate-500/20 text-slate-200 border border-slate-500/35',
       Icon: Clock,
     },
   };
@@ -47,15 +48,15 @@ export function RiskStatusLabel({
       <span>{label}</span>
     </span>
   );
-}
+});
 
-export function VedLabel({ tier }: { tier: VedTier }) {
+export const VedLabel = memo(function VedLabel({ tier }: { tier: VedTier }) {
   const cls =
     tier === 'VITAL'
       ? 'bg-red-500/15 text-red-300 border border-red-500/30'
       : tier === 'ESSENTIAL'
         ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-        : 'bg-slate-700/50 text-slate-300 border border-slate-600/50';
+        : 'bg-slate-700/50 text-slate-200 border border-slate-600/50';
   return (
     <span
       className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${cls}`}
@@ -63,9 +64,9 @@ export function VedLabel({ tier }: { tier: VedTier }) {
       {tier}
     </span>
   );
-}
+});
 
-export function StatusText({ status }: { status: string }) {
+export const StatusText = memo(function StatusText({ status }: { status: string }) {
   const colorMap: Record<string, string> = {
     PROPOSED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
     APPROVED: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
@@ -75,19 +76,19 @@ export function StatusText({ status }: { status: string }) {
     CLOSED: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/35',
     DELIVERED: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/35',
     REJECTED: 'bg-red-500/15 text-red-300 border-red-500/35',
-    CANCELLED: 'bg-slate-700/50 text-slate-400 border-slate-600/50',
+    CANCELLED: 'bg-slate-700/50 text-slate-300 border-slate-600/50',
     AUTO_VALIDATED: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
     NEEDS_REVIEW: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
     APPROVED_POSTED: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-    DUPLICATE_BLOCKED: 'bg-slate-700/50 text-slate-300 border-slate-600/50',
+    DUPLICATE_BLOCKED: 'bg-slate-700/50 text-slate-200 border-slate-600/50',
   };
   return (
     <span
       className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${
-        colorMap[status] || 'bg-slate-700/50 text-slate-300 border-slate-600/50'
+        colorMap[status] || 'bg-slate-700/50 text-slate-200 border-slate-600/50'
       }`}
     >
       {status.replace(/_/g, ' ')}
     </span>
   );
-}
+});
